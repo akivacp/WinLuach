@@ -357,6 +357,9 @@ bool SaveSettings(const AppSettings& s)
     f << L"  \"tzeitShita\": "  << s.tzeitShita  << L",\n";
     f << L"  \"printLandscape\": "   << (s.printLandscape ? L"true" : L"false") << L",\n";
     f << L"  \"printRange\": "       << s.printRange       << L",\n";
+    f << L"  \"printPersonalCalendars\": " << (s.printPersonalCalendars ? L"true" : L"false") << L",\n";
+    f << L"  \"printCalendarShare\": " << s.printCalendarShare << L",\n";
+    f << L"  \"printWrapCalendarEntries\": " << (s.printWrapCalendarEntries ? L"true" : L"false") << L",\n";
     f << L"  \"printMarginTop\": "   << s.printMarginTop   << L",\n";
     f << L"  \"printMarginBot\": "   << s.printMarginBot   << L",\n";
     f << L"  \"printMarginLeft\": "  << s.printMarginLeft  << L",\n";
@@ -534,6 +537,7 @@ bool SaveSettings(const AppSettings& s)
     f << L"  \"scheduledH\": " << s.scheduledH << L",\n";
     f << L"  \"dayDetailLandscape\": " << (s.dayDetailLandscape ? L"true" : L"false") << L",\n";
     f << L"  \"dayDetailShowFooter\": " << (s.dayDetailShowFooter ? L"true" : L"false") << L",\n";
+    f << L"  \"dayDetailPersonalCalendars\": " << (s.dayDetailPersonalCalendars ? L"true" : L"false") << L",\n";
     f << L"  \"dayDetailMarginTop\": " << s.dayDetailMarginTop << L",\n";
     f << L"  \"dayDetailMarginBot\": " << s.dayDetailMarginBot << L",\n";
     f << L"  \"dayDetailMarginLeft\": " << s.dayDetailMarginLeft << L",\n";
@@ -707,6 +711,9 @@ bool LoadSettings(AppSettings& s)
         if (line.find(L"\"tzeitShita\"")      != std::wstring::npos) s.tzeitShita      = (int)ParseJsonNumber(line);
         if (line.find(L"\"printLandscape\"")  != std::wstring::npos) s.printLandscape  = ParseJsonBool(line);
         if (line.find(L"\"printRange\"")      != std::wstring::npos) s.printRange      = (int)ParseJsonNumber(line);
+        if (line.find(L"\"printPersonalCalendars\"") != std::wstring::npos) s.printPersonalCalendars = ParseJsonBool(line);
+        if (line.find(L"\"printCalendarShare\"") != std::wstring::npos) s.printCalendarShare = (int)ParseJsonNumber(line);
+        if (line.find(L"\"printWrapCalendarEntries\"") != std::wstring::npos) s.printWrapCalendarEntries = ParseJsonBool(line);
         if (line.find(L"\"printMarginTop\"")  != std::wstring::npos) s.printMarginTop  = (float)ParseJsonNumber(line);
         if (line.find(L"\"printMarginBot\"")  != std::wstring::npos) s.printMarginBot  = (float)ParseJsonNumber(line);
         if (line.find(L"\"printMarginLeft\"") != std::wstring::npos) s.printMarginLeft = (float)ParseJsonNumber(line);
@@ -852,6 +859,7 @@ bool LoadSettings(AppSettings& s)
         if (line.find(L"\"scheduledH\"") != std::wstring::npos) s.scheduledH = (int)ParseJsonNumber(line);
         if (line.find(L"\"dayDetailLandscape\"") != std::wstring::npos) s.dayDetailLandscape = ParseJsonBool(line);
         if (line.find(L"\"dayDetailShowFooter\"") != std::wstring::npos) s.dayDetailShowFooter = ParseJsonBool(line);
+        if (line.find(L"\"dayDetailPersonalCalendars\"") != std::wstring::npos) s.dayDetailPersonalCalendars = ParseJsonBool(line);
         if (line.find(L"\"dayDetailMarginTop\"") != std::wstring::npos) s.dayDetailMarginTop = (float)ParseJsonNumber(line);
         if (line.find(L"\"dayDetailMarginBot\"") != std::wstring::npos) s.dayDetailMarginBot = (float)ParseJsonNumber(line);
         if (line.find(L"\"dayDetailMarginLeft\"") != std::wstring::npos) s.dayDetailMarginLeft = (float)ParseJsonNumber(line);

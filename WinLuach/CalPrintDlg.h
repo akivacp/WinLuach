@@ -18,12 +18,83 @@
 #include "Settings.h"
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 class CMainFrame;
 
 // ── Simple page options (orientation + margins, no range) ─────────────────────
 
-struct SimplePageOpts
+enum class PrintScale { Fit, Reduce, Zoom, Tile, Booklet, None };
+
+enum class PageChoice { All, CurrentPage, CurrentView, Pages, Selected };
+
+struct PrintPaper
+{
+    std::vector<BYTE> deviceMode, deviceNames;
+    float shortEdge = 8.5f, longEdge = 11.0f;
+    bool numberPages = false;
+    PrintScale scaling = PrintScale::Fit;
+    int zoomPercent = 100;
+    bool autoRotate = false, autoCenter = true;
+    PageChoice pageChoice = PageChoice::All;
+    int currentSide = 0;
+    CString pageText;
+    std::vector<int> selectedSides;
+};
+
+class PrintThumbnailList : public CListBox
+{
+public:
+    std::function<int(CDC&, CRect, int)> render;
+    void DrawItem(LPDRAWITEMSTRUCT item) override;
+};
+
+class LivePrintPreview : public CStatic
+{
+public:
+    void Initialize(CWnd* owner, CFont* font, CRect area,
+        std::function<int(CDC&, CRect, int)> renderer);
+    void ReadScale(PrintPaper& opts);
+    void Refresh(UINT command);
+    bool Validate(const PrintPaper& opts);
+private:
+    void DrawItem(LPDRAWITEMSTRUCT item) override;
+    CComboBox mode, range;
+    CButton rotate, center, toggleThumbs;
+    CEdit pageText;
+    CStatic rangeHint;
+    PrintThumbnailList thumbs;
+    int sideCount = 0;
+    bool showingThumbs = false;
+    void SyncThumbnails(int count);
+    CStatic zoomLabel, pageLabel;
+    CEdit zoom;
+    CButton prev, next;
+    int index = 0;
+    std::function<int(CDC&, CRect, int)> draw;
+};
+
+class PrintDestinationControls
+{
+public:
+    void Create(CWnd* owner, CFont* font, int width, PrintPaper& paper);
+    void Refresh(PrintPaper& paper);
+    void OnPrinter(PrintPaper& paper);
+    void OnPaper(PrintPaper& paper);
+
+private:
+    CButton documentForm;
+    int manualForm = CB_ERR;
+public:
+    void ApplyDocumentForm(PrintPaper& paper, bool remember);
+private:
+    CStatic printerLabel, paperLabel;
+    CComboBox printers, papers;
+    std::vector<POINT> sizes;
+    std::vector<WORD> ids;
+};
+
+struct SimplePageOpts : PrintPaper
 {
     bool  landscape = false;
     float mTop  = 0.0f;
@@ -31,13 +102,15 @@ struct SimplePageOpts
     float mLeft = 0.0f;
     float mRight= 0.0f;
     bool  use24hr = false;
+    bool  includePersonalCalendars = true;
+    bool  wrapCalendarEntries = false;
 };
 
 // ── Print options ─────────────────────────────────────────────────────────────
 
-struct CalPrintOptions
+struct CalPrintOptions : PrintPaper
 {
-    enum Range { RANGE_MONTH = 0, RANGE_YEAR = 1, RANGE_12 = 2 };
+    enum Range { RANGE_MONTH = 0, RANGE_YEAR = 1, RANGE_12 = 2, RANGE_WEEK = 3 };
 
     Range range         = RANGE_MONTH;
     bool  landscape     = true;
@@ -46,8 +119,11 @@ struct CalPrintOptions
     float mLeft         = 0.50f;
     float mRight        = 0.50f;
     bool     includeZmanim  = false;
+    int      calendarShare  = 56;  // Percent of the shared space above the footer
     uint32_t zmanimColumns  = 0x7FFF;  // bitmask: which of 15 columns to include
     bool     showFooter     = true;
+    bool     includePersonalCalendars = true;
+    bool     wrapCalendarEntries = false;
     bool     use24hr        = false;
     bool     twoColumns     = false;
     bool     hebrewPrint    = false;   // true → print Hebrew calendar months
@@ -88,7 +164,9 @@ void DrawZmanimMonthPage(CDC* pDC, const CRect& rcPage,
 void DrawDayPage(CDC* pDC, const CRect& rcPage,
                  const GregorianDate& g, CMainFrame* pFrame,
                  bool showFooter = true,
-                 uint64_t zmanimMask = UINT64_MAX);
+                 uint64_t zmanimMask = UINT64_MAX,
+                 bool includePersonalCalendars = true,
+                 bool wrapCalendarEntries = false);
 
 // Shows CPrintDialog and prints a zmanim-month page. Returns false if cancelled.
 bool DoPrintZmanimMonth(int year, int month, CMainFrame* pFrame,
@@ -117,7 +195,8 @@ bool DoPrintEventsList(CMainFrame* pFrame);
 class CCalPrintDlg : public CDialog
 {
 public:
-    explicit CCalPrintDlg(CMainFrame* pFrame, CWnd* pParent = nullptr);
+    explicit CCalPrintDlg(CMainFrame* pFrame, CWnd* pParent = nullptr,
+                          std::optional<CalPrintOptions::Range> initialRange = std::nullopt);
     virtual INT_PTR DoModal() override;
 
     CalPrintOptions GetOptions() const { return m_opts; }
@@ -127,20 +206,34 @@ protected:
     void OnOK() override;
     void OnCancel() override;
     afx_msg void OnBnPreview();
+    afx_msg void OnPageSetup();
+    LivePrintPreview m_live;
+    BOOL OnCommand(WPARAM wParam, LPARAM lParam) override;
+    afx_msg void OnPrinter();
+    afx_msg void OnPaper();
+    afx_msg void OnTab();
+    CListBox m_tabs;
+    std::vector<HWND> m_sections[3];
+    PrintDestinationControls m_destination;
+    CButton m_setup, m_numbers;
 
     DECLARE_MESSAGE_MAP()
 
 private:
     CMainFrame*     m_pFrame;
     CalPrintOptions m_opts;
+    std::optional<CalPrintOptions::Range> m_initialRange;
 
-    CButton m_radMonth, m_radYear, m_rad12;
+    CButton m_radWeek, m_radMonth, m_radYear, m_rad12;
     CButton m_radPortrait, m_radLandscape;
     CEdit   m_editTop, m_editBot, m_editLeft, m_editRight;
     CButton m_chkZmanim;
+    CComboBox m_comboCalendarShare;
     CButton m_btnPreview;
     CButton m_chkCol[15];
     CButton m_chkShowFooter;
+    CButton m_chkPersonalCalendars;
+    CComboBox m_comboCalendarEntryText;
     CButton m_chk24hr;
     CButton m_chkTwoColumns;
     CButton m_radCivil, m_radHebrew;
@@ -167,6 +260,10 @@ private:
         IDC_PD_RAD_HEBREW  = 231,
         IDC_PD_CHK_RTL     = 232,
         IDC_PD_CHK_HEB_NUM = 233,
+        IDC_PD_RAD_WEEK   = 234,
+        IDC_PD_CHK_PERSONAL = 235,
+        IDC_PD_CALENDAR_SHARE = 236,
+        IDC_PD_ENTRY_TEXT = 237,
     };
 
     void ReadControls();
@@ -185,13 +282,6 @@ public:
     // Optional: pass a shared_ptr<bool> to add a 12/24-hr checkbox to the dialog.
     // ReadControls() will update *ptr before each render/print call.
     void SetUse24HrPtr(std::shared_ptr<bool> p) { m_pUse24hr = std::move(p); }
-    void SetDayZmanimMaskPtr(std::shared_ptr<uint64_t> p) { m_pDayZmanimMask = std::move(p); }
-
-    // Optional: pre-load orientation/margins so they persist across sessions.
-    void SetInitialOpts(const SimplePageOpts& o) { m_opts = o; }
-    void SetInitialShowFooter(bool sf)           { m_initialShowFooter = sf; }
-    const SimplePageOpts& GetFinalOpts()   const { return m_opts; }
-    bool                  GetFinalShowFooter() const { return m_finalShowFooter; }
 
 protected:
     BOOL OnInitDialog() override;
@@ -212,10 +302,6 @@ private:
     CButton m_chkFooter;
     CButton m_chk24hr;
     std::shared_ptr<bool> m_pUse24hr;
-    std::shared_ptr<uint64_t> m_pDayZmanimMask;
-    std::vector<CButton*> m_dayZmanChecks;
-    bool m_initialShowFooter = true;
-    bool m_finalShowFooter   = true;
 
     enum {
         IDC_SPS_RAD_PORT    = 240,
@@ -227,7 +313,6 @@ private:
         IDC_SPS_BTN_PREVIEW = 246,
         IDC_SPS_CHK_FOOTER  = 247,
         IDC_SPS_CHK_24HR    = 248,
-        IDC_SPS_DAY_ZMAN_FIRST = 249,
     };
 
     void ReadControls();
@@ -289,7 +374,8 @@ private:
     int                              m_curPage = 0;
 
     CButton m_btnPrev, m_btnNext, m_btnPrint, m_btnClose;
-    CStatic m_lblPage;
+    CComboBox m_pagePicker;
+    afx_msg void OnPickPage();
 
     enum {
         IDC_PRV_PREV  = 220,

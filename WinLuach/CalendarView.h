@@ -50,6 +50,7 @@ public:
     // Rebuilds m_cells for the current view month.
     // Called whenever the month changes.
     void RebuildCells();
+    void ResetDateSelection();
 
     virtual BOOL PreTranslateMessage(MSG* pMsg);
 

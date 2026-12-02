@@ -1692,6 +1692,24 @@ END_MESSAGE_MAP()
 // CGotoDateDlg — compact mini-calendar date picker
 // =============================================================================
 
+// Use the first full Gregorian year after the Hebrew calendar epoch.
+static constexpr int kMinGregorianYear = -3759;
+static constexpr int kMaxCalendarYear = 9999;
+
+static bool ReadCalendarYear(CEdit& edit, int minYear, int& year)
+{
+    CString value;
+    edit.GetWindowText(value);
+    value.Trim();
+    const wchar_t* start = value.GetString();
+    wchar_t* end = nullptr;
+    long parsed = wcstol(start, &end, 10);
+    if (end == start || *end != L'\0' || parsed < minYear || parsed > kMaxCalendarYear)
+        return false;
+    year = static_cast<int>(parsed);
+    return true;
+}
+
 class CGotoDateDlg : public CDialog
 {
 public:
@@ -1768,7 +1786,7 @@ protected:
         m_spinDay.SetPos(m_day);
 
         mkLbl(L"Year:", 100, 34, 38, 22);
-        m_editYear.Create(WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_BORDER|ES_NUMBER|ES_CENTER,
+        m_editYear.Create(WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_BORDER|ES_CENTER,
             CRect(140, 34, 194, 56), this, 613);
         m_editYear.SetFont(pF);
         CString sy; sy.Format(L"%d", m_year);
@@ -1776,7 +1794,7 @@ protected:
         m_spinYear.Create(WS_CHILD|WS_VISIBLE|UDS_ARROWKEYS|UDS_SETBUDDYINT|UDS_NOTHOUSANDS,
             CRect(194, 34, 206, 56), this, 614);
         m_spinYear.SetBuddy(&m_editYear);
-        m_spinYear.SetRange32(1, 9999);
+        m_spinYear.SetRange32(kMinGregorianYear, kMaxCalendarYear);
         m_spinYear.SetPos32(m_year);
 
         mkBtn(L"Go",     W-128, H-32, 52, 26, IDOK);
@@ -1808,9 +1826,12 @@ protected:
             return TRUE;
         case 613:
             if (HIWORD(wParam) == EN_CHANGE) {
-                CString sy; m_editYear.GetWindowText(sy);
-                int y = _wtoi(sy);
-                if (y >= 1 && y <= 9999) { m_year = y; ClampDay(); Invalidate(FALSE); }
+                int year;
+                if (ReadCalendarYear(m_editYear, kMinGregorianYear, year)) {
+                    m_year = year;
+                    ClampDay();
+                    Invalidate(FALSE);
+                }
             }
             return TRUE;
         }
@@ -1824,9 +1845,14 @@ protected:
         if (sel >= 0) m_month = sel + 1;
 
         // Read year from edit
-        CString sy; m_editYear.GetWindowText(sy);
-        int y = _wtoi(sy);
-        if (y >= 1 && y <= 9999) m_year = y;
+        if (!ReadCalendarYear(m_editYear, kMinGregorianYear, m_year)) {
+            CString message;
+            message.Format(L"Enter a year from %d to %d.", kMinGregorianYear, kMaxCalendarYear);
+            AfxMessageBox(message, MB_ICONEXCLAMATION);
+            m_editYear.SetFocus();
+            m_editYear.SetSel(0, -1);
+            return;
+        }
 
         // Read day from edit (clamp to valid range)
         CString sd; m_editDay.GetWindowText(sd);
@@ -1847,12 +1873,20 @@ private:
     CSpinButtonCtrl  m_spinYear;
 
     void NavMonth(int delta) {
+        if ((m_year == kMinGregorianYear && m_month == 1 && delta < 0) ||
+            (m_year == kMaxCalendarYear && m_month == 12 && delta > 0))
+            return;
         m_month += delta;
         while (m_month < 1)  { m_month += 12; m_year--; }
         while (m_month > 12) { m_month -= 12; m_year++; }
         SyncControls(); ClampDay(); Invalidate(FALSE);
     }
-    void NavYear(int delta) { m_year += delta; SyncControls(); ClampDay(); Invalidate(FALSE); }
+    void NavYear(int delta) {
+        m_year = max(kMinGregorianYear, min(m_year + delta, kMaxCalendarYear));
+        SyncControls();
+        ClampDay();
+        Invalidate(FALSE);
+    }
 
     void ClampDay() {
         int maxd = DaysInGregorianMonth(m_month, m_year);
@@ -3663,6 +3697,7 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
     ON_COMMAND(ID_FILE_EXPORT_EVT,   &CMainFrame::OnFileExportEvents)
     ON_COMMAND(ID_FILE_IMPORT_EVT,   &CMainFrame::OnFileImportEvents)
     ON_COMMAND(ID_CAL_PRINT_MONTH,   &CMainFrame::OnCalPrintMonth)
+    ON_COMMAND(ID_CAL_PRINT_WEEK,    &CMainFrame::OnCalPrintWeek)
     ON_COMMAND(ID_CAL_PRINT_ZMANIM,  &CMainFrame::OnCalPrintZmanim)
     ON_COMMAND(ID_SIDEBAR_TOGGLE,    &CMainFrame::OnSidebarToggle)
     ON_COMMAND(ID_HEB_CIVIL_TOGGLE,  &CMainFrame::OnHebCivilToggle)
@@ -3742,6 +3777,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpcs)
     calMenu.AppendMenu(MF_STRING, ID_VIEW_NEXTDECADE, L"Next Deca&de\tCtrl+Alt+Right");
     calMenu.AppendMenu(MF_SEPARATOR);
     calMenu.AppendMenu(MF_STRING, ID_CAL_PRINT_MONTH,  L"Print &Month\tCtrl+Shift+P");
+    calMenu.AppendMenu(MF_STRING, ID_CAL_PRINT_WEEK,   L"Print &Week...");
     calMenu.AppendMenu(MF_STRING, ID_CAL_PRINT_ZMANIM, L"Print &Zmanim Month...\tCtrl+Alt+P");
     menu.AppendMenu(MF_POPUP, (UINT_PTR)calMenu.Detach(), L"&Calendar");
 
@@ -3858,14 +3894,14 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpcs)
         CRect(0, 0, 130, 300), this, IDC_MONTH_COMBO);
     m_comboMonth.SetFont(&m_fontNormal);
 
-    m_editYear.Create(WS_CHILD | WS_VISIBLE | WS_BORDER | ES_CENTER | ES_NUMBER,
+    m_editYear.Create(WS_CHILD | WS_VISIBLE | WS_BORDER | ES_CENTER,
         CRect(0, 0, 55, 24), this, IDC_YEAR_EDIT);
     m_editYear.SetFont(&m_fontNormal);
 
     m_spinYear.Create(WS_CHILD | WS_VISIBLE | UDS_ALIGNRIGHT | UDS_ARROWKEYS,
         CRect(0, 0, 18, 24), this, IDC_YEAR_SPIN);
     m_spinYear.SetBuddy(&m_editYear);
-    m_spinYear.SetRange(1, 9999);
+    m_spinYear.SetRange32(kMinGregorianYear, kMaxCalendarYear);
 
     PopulateMonthCombo();
     UpdateMonthYearControls();
@@ -4249,21 +4285,16 @@ void CMainFrame::OnViewPaneMolad()
 
 void CMainFrame::OnCalPrintMonth()
 {
-    CalPrintOptions opts;
-    opts.range         = CalPrintOptions::RANGE_MONTH;
-    opts.hebrewPrint   = m_hebrewMonthView;
-    opts.landscape     = theApp.m_settings.printLandscape;
-    opts.mTop          = theApp.m_settings.printMarginTop;
-    opts.mBot          = theApp.m_settings.printMarginBot;
-    opts.mLeft         = theApp.m_settings.printMarginLeft;
-    opts.mRight        = theApp.m_settings.printMarginRight;
-    opts.includeZmanim = theApp.m_settings.printWeeklyZmanim;
-    opts.zmanimColumns = theApp.m_settings.printZmanimColMask;
-    opts.showFooter    = theApp.m_settings.printShowFooter;
-    opts.use24hr       = theApp.m_settings.use24Hour;
-    opts.twoColumns    = false;   // always one month per sheet
-    opts.rtlPrint      = m_hebrewMonthView && theApp.m_settings.printRtlMode;
-    DoPrint(opts, this);
+    CCalPrintDlg dlg(this, this, CalPrintOptions::RANGE_MONTH);
+    if (dlg.DoModal() == IDOK)
+        DoPrint(dlg.GetOptions(), this);
+}
+
+void CMainFrame::OnCalPrintWeek()
+{
+    CCalPrintDlg dlg(this, this, CalPrintOptions::RANGE_WEEK);
+    if (dlg.DoModal() == IDOK)
+        DoPrint(dlg.GetOptions(), this);
 }
 
 void CMainFrame::OnCalPrintZmanim()
@@ -4487,24 +4518,26 @@ void CMainFrame::ChangeMonth(int deltaMonths)
 
 void CMainFrame::ChangeYear(int deltaYears)
 {
+    GregorianDate target;
     if (m_hebrewMonthView)
     {
-        m_viewHebrewYear += deltaYears;
-        if (m_viewHebrewMonth > 13) m_viewHebrewMonth = 13;
+        int year = max(1, min(m_viewHebrewYear + deltaYears, kMaxCalendarYear));
+        int month = m_viewHebrewMonth;
+        if (month == ADAR_II && !IsHebrewLeapYear(year))
+            month = ADAR;
+        int day = min(m_selectedHebrew.day, DaysInHebrewMonth(month, year));
+        target = HebrewToGregorian(HebrewDate(year, month, day));
     }
     else
     {
-        m_viewYear += deltaYears;
+        int year = max(kMinGregorianYear, min(m_viewYear + deltaYears, kMaxCalendarYear));
+        int day = min(m_selectedDate.day, DaysInGregorianMonth(m_viewMonth, year));
+        target = GregorianDate(year, m_viewMonth, day);
     }
 
-    UpdateMonthYearControls();
-
-    if (m_pCalView)
-    {
-        m_pCalView->RebuildCells();
-        m_pCalView->Invalidate(FALSE);
-    }
-    Invalidate(FALSE);
+    if (m_pCalView) m_pCalView->ResetDateSelection();
+    SelectDate(target);
+    if (m_pCalView) m_pCalView->SetFocus();
 }
 
 void CMainFrame::GoToToday()
@@ -6678,16 +6711,16 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
     if (pMsg->message == WM_KEYDOWN && pMsg->wParam == VK_RETURN &&
         m_editYear.GetSafeHwnd() && pMsg->hwnd == m_editYear.GetSafeHwnd())
     {
-        CString s;
-        m_editYear.GetWindowText(s);
-        int year = _wtoi(s);
-        if (year >= 1 && year <= 9999)
+        int year;
+        if (!ReadCalendarYear(m_editYear, m_hebrewMonthView ? 1 : kMinGregorianYear, year))
         {
-            int cur = m_hebrewMonthView ? m_viewHebrewYear : m_viewYear;
-            if (year != cur) ChangeYear(year - cur);
+            MessageBeep(MB_ICONEXCLAMATION);
+            m_editYear.SetSel(0, -1);
+            return TRUE;
         }
+        int cur = m_hebrewMonthView ? m_viewHebrewYear : m_viewYear;
+        ChangeYear(year - cur);
         UpdateMonthYearControls();
-        if (m_pCalView) m_pCalView->SetFocus();
         return TRUE;
     }
 
@@ -6745,10 +6778,14 @@ void CMainFrame::OnCalPreview()
     opts.includeZmanim = ps.printWeeklyZmanim;
     opts.zmanimColumns = ps.printZmanimColMask;
     opts.showFooter    = ps.printShowFooter;
+    opts.includePersonalCalendars = ps.printPersonalCalendars;
+    opts.calendarShare = ps.printCalendarShare;
+    opts.wrapCalendarEntries = ps.printWrapCalendarEntries;
     opts.use24hr       = ps.use24Hour;
     opts.twoColumns    = ps.printTwoColumns;
     opts.hebrewPrint   = ps.printHebrewMode;
     opts.rtlPrint      = ps.printRtlMode;
+    opts.useHebrewNumerals = ps.printHebrewNumerals;
     CCalPreviewDlg dlg(opts, this, nullptr);
     dlg.DoModal();
 }

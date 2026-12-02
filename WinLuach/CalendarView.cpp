@@ -862,6 +862,12 @@ std::wstring CCalendarView::BuildHoverText(int idx) const
 // KEYBOARD HANDLING
 // =============================================================================
 
+void CCalendarView::ResetDateSelection()
+{
+    ClearMultiSelection();
+    m_anchorIndex = -1;
+}
+
 // Arrow keys navigate days, Page Up/Down navigate months, Home = today.
 void CCalendarView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 {
@@ -869,8 +875,7 @@ void CCalendarView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 
     long jdn = HebrewToJDN(m_pFrame->m_selectedHebrew);
     auto clearKeyboardSelection = [&]() {
-        ClearMultiSelection();
-        m_anchorIndex = -1;
+        ResetDateSelection();
     };
 
     switch (nChar)

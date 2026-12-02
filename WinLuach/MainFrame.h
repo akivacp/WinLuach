@@ -130,6 +130,7 @@ struct CalendarEventLine
 #define ID_VIEW_PANE_MOLAD   1041
 #define ID_CAL_MANAGE_CALS  1042
 #define ID_FILE_VIEW_BACKUP 1043
+#define ID_CAL_PRINT_WEEK   1044
 #define IDC_MONTH_COMBO     2002
 #define IDC_YEAR_EDIT       2003
 #define IDC_YEAR_SPIN       2004
@@ -368,6 +369,7 @@ protected:
     afx_msg void OnFileExportEvents();
     afx_msg void OnFileImportEvents();
     afx_msg void OnCalPrintMonth();
+    afx_msg void OnCalPrintWeek();
     afx_msg void OnCalPrintZmanim();
     afx_msg void OnSidebarToggle();
     afx_msg void OnHebCivilToggle();

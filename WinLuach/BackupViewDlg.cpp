@@ -198,7 +198,7 @@ static std::wstring ValueForKey(const std::wstring& key, const std::wstring& raw
     else if (key == L"minimizeTrayWhen") named = Pick(n, { L"When minimized", L"When closed", L"When minimized or closed" });
     else if (key == L"trayNumberStyle") named = Pick(n, { L"Hebrew letters", L"English digits" });
     else if (key == L"updateCheckFrequency") named = Pick(n, { L"Daily", L"Weekly", L"Monthly" });
-    else if (key == L"printRange")      named = Pick(n, { L"Month", L"Year", L"Next 12 months" });
+    else if (key == L"printRange")      named = Pick(n, { L"Month", L"Year", L"Next 12 months", L"Week" });
     else if (key == L"language")        named = Pick(n, { L"English" });
     else if (key == L"notifySefirahMode")      named = Pick(n, { L"At a fixed time", L"Relative to a zman" });
     else if (key == L"notifySefirahOffsetDir") named = Pick(n, { L"Before", L"After" });

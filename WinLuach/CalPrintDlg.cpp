@@ -19,6 +19,8 @@
 #include "Zmanim.h"
 #include "HolidayEngine.h"
 #include <afxdlgs.h>
+#include <winspool.h>
+#include <cmath>
 #include <functional>
 
 static void DrawTextFit(CDC* pDC, const wchar_t* text, const CRect& rc, UINT format)
@@ -111,6 +113,92 @@ static void DrawTextFit(CDC* pDC, const std::wstring& text, const CRect& rc, UIN
     DrawTextFit(pDC, text.c_str(), rc, format);
 }
 
+static void CreateCalendarEntryTextCombo(CComboBox& combo, CWnd* parent, CFont* font,
+                                         const CRect& rect, UINT id, bool wrap)
+{
+    combo.Create(WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+        rect, parent, id);
+    combo.SetFont(font);
+    combo.AddString(L"Shrink to fit");
+    combo.AddString(L"Wrap onto next line");
+    combo.SetCurSel(wrap ? 1 : 0);
+}
+
+static int DrawEntryText(CDC* dc, const std::wstring& text, CRect bounds,
+                         int rowHeight, bool wrap)
+{
+    if (bounds.Width() <= 0 || bounds.Height() <= 0) return 0;
+    if (!wrap)
+    {
+        bounds.bottom = min(bounds.bottom, bounds.top + rowHeight);
+        DrawTextFit(dc, text, bounds, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        return bounds.Height();
+    }
+
+    TEXTMETRIC metrics{};
+    dc->GetTextMetrics(&metrics);
+    const int height = max(1, (int)metrics.tmHeight);
+    int y = bounds.top;
+    size_t pos = 0;
+    while (pos < text.size() && y + height <= bounds.bottom)
+    {
+        size_t end = text.find_first_of(L"\r\n", pos);
+        if (end == std::wstring::npos) end = text.size();
+        int fit = 0;
+        SIZE extent{};
+        if (end > pos && !GetTextExtentExPointW(dc->GetSafeHdc(), text.data() + pos,
+            (int)(end - pos), bounds.Width(), &fit, nullptr, &extent)) break;
+        size_t next = pos + fit;
+        if (next < end)
+        {
+            size_t word = next;
+            while (word > pos && !iswspace(text[word])) --word;
+            if (word > pos) next = word;
+            if (next > pos && IS_HIGH_SURROGATE(text[next - 1])) --next;
+            if (next == pos)
+                next += IS_HIGH_SURROGATE(text[pos]) && pos + 1 < end ? 2 : 1;
+        }
+        CRect line(bounds.left, y, bounds.right, y + height);
+        dc->DrawText(text.data() + pos, (int)(next - pos), line,
+            DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        y += height;
+        pos = next;
+        while (pos < end && iswspace(text[pos])) ++pos;
+        if (pos == end && pos < text.size())
+        {
+            if (text[pos++] == L'\r' && pos < text.size() && text[pos] == L'\n') ++pos;
+        }
+    }
+    return min(bounds.Height(), max(rowHeight, y - bounds.top));
+}
+
+static int DrawCalendarEntries(CDC* dc, CRect bounds, int lineHeight,
+                               const std::vector<std::wstring>& entries, bool wrap)
+{
+    if (bounds.Width() <= 0 || lineHeight <= 0)
+        return 0;
+
+    int y = bounds.top;
+    for (const auto& entry : entries)
+    {
+        if (y + lineHeight > bounds.bottom)
+            break;
+
+        CRect row(bounds.left, y, bounds.right, y + lineHeight);
+        if (y > bounds.top)
+        {
+            int inset = row.Width() / 10;
+            dc->FillSolidRect(row.left + inset, y, row.Width() - 2 * inset, 1,
+                RGB(190, 181, 198));
+            ++row.top;
+        }
+
+        row.bottom = bounds.bottom;
+        y = row.top + DrawEntryText(dc, entry, row, lineHeight, wrap);
+    }
+    return y - bounds.top;
+}
+
 // =============================================================================
 // DRAW CAL MONTH PAGE
 // Renders a complete calendar month into rcPage (device units of pDC).
@@ -152,8 +240,32 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
     GregorianDate gFirst, gLast;
     HebrewDate hFirst, hLast;
     CString leftTitle, rightTitle;
+    const bool weekly = opts.range == CalPrintOptions::RANGE_WEEK;
 
-    if (opts.hebrewPrint)
+    if (weekly)
+    {
+        GregorianDate selected = pFrame ? pFrame->m_selectedDate : GetTodayGregorian();
+        long sunday = GregorianToJDN(selected) - GetDayOfWeek(selected);
+        gFirst = JDNToGregorian(sunday);
+        gLast = JDNToGregorian(sunday + 6);
+        hFirst = JDNToHebrew(sunday);
+        hLast = JDNToHebrew(sunday + 6);
+
+        CString civil, hebrew;
+        civil.Format(L"%s %d, %d - %s %d, %d",
+            GregorianMonthName(gFirst.month).c_str(), gFirst.day, gFirst.year,
+            GregorianMonthName(gLast.month).c_str(), gLast.day, gLast.year);
+        auto hebrewMonth = [&](const HebrewDate& h) {
+            return opts.hebrewPrint && opts.rtlPrint ? g_kHebrewMonthNames[h.month - 1]
+                : HebrewMonthName(h.month, IsHebrewLeapYear(h.year));
+        };
+        hebrew.Format(L"%d %s %d - %d %s %d",
+            hFirst.day, hebrewMonth(hFirst).c_str(), hFirst.year,
+            hLast.day, hebrewMonth(hLast).c_str(), hLast.year);
+        leftTitle = opts.hebrewPrint ? hebrew : civil;
+        rightTitle = opts.hebrewPrint ? civil : hebrew;
+    }
+    else if (opts.hebrewPrint)
     {
         // year,month are Hebrew — compute Gregorian boundaries from the Hebrew month
         hFirst = HebrewDate(year, month, 1);
@@ -254,13 +366,14 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
     // === Calendar cells =====================================================
     int gridTop  = dayHdrY + dayHdrH;
     int availH   = H - (gridTop - y0) - footH;
-    int gridH    = opts.includeZmanim ? (availH * 56 / 100) : availH;
+    int gridH    = opts.includeZmanim ? (availH * max(40, min(70, opts.calendarShare)) / 100) : availH;
     int contentBottom = y0 + H - footH;
 
     DayOfWeek dow0     = GetDayOfWeek(gFirst);
     long      jdn0     = GregorianToJDN(gFirst) - (int)dow0;
-    int       daysInMo = opts.hebrewPrint ? DaysInHebrewMonth(month, year) : DaysInGregorianMonth(month, year);
-    int       numRows  = ((int)dow0 + daysInMo - 1) / 7 + 1;  // 4, 5, or 6
+    int       daysInRange = weekly ? 7 : (opts.hebrewPrint
+        ? DaysInHebrewMonth(month, year) : DaysInGregorianMonth(month, year));
+    int       numRows  = ((int)dow0 + daysInRange - 1) / 7 + 1;
     int       cellH    = gridH / numRows;
     int       lineH    = -fSmall + 2;
     int       mg       = max(3, W / 120);
@@ -270,14 +383,16 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
     bool showPar    = pFrame ? pFrame->m_showParshios: true;
     GregorianDate today = pFrame ? pFrame->m_today : GregorianDate{};
 
+    auto isInRange = [&](const GregorianDate& g, const HebrewDate& h) {
+        return weekly || (opts.hebrewPrint ? h.month == month && h.year == year
+                                          : g.month == month && g.year == year);
+    };
     for (int cell = 0; cell < numRows * 7; cell++)
     {
         long         jdn = jdn0 + cell;
         GregorianDate g  = JDNToGregorian(jdn);
         HebrewDate    h  = JDNToHebrew(jdn);
-        bool cur = opts.hebrewPrint
-            ? (h.month == month && h.year == year)
-            : (g.month == month && g.year == year);
+        bool cur = isInRange(g, h);
 
         int row = cell / 7, col = cell % 7;
         int renderCol = (opts.hebrewPrint && opts.rtlPrint) ? (6 - col) : col;
@@ -344,7 +459,7 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
                 ? HebrewNumberString(g.day).c_str()
                 : (std::to_wstring(g.day)).c_str();
             CRect rGD(rCell.left + mg, rCell.top + mg,
-                      rCell.left + mg + cellH / 3, rCell.top + mg - fDay + 2);
+                      rCell.left + mg + min(cellH / 3, rCell.Width() / 3), rCell.top + mg - fDay + 2);
             DrawTextFit(pDC, dn, rGD, DT_LEFT | DT_TOP | DT_SINGLELINE);
 
             // --- Hebrew date (top-right, small blue) ---
@@ -366,25 +481,27 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
             auto hols = GetHolidays(h, isIsrael);
             OmerInfo omer = GetOmer(h);
             int yOff   = rCell.top + mg - fDay + 4;
-            int maxLn  = max(1, (rCell.Height() - mg * 2 + fDay - 4) / lineH);
-            int lines  = 0;
+            const int bottom = rCell.bottom - mg;
+            pDC->SelectObject(&fontSmall);
+            auto drawEntry = [&](const std::wstring& value) {
+                yOff += DrawEntryText(pDC, value,
+                    CRect(rCell.left + mg, yOff, rCell.right - mg, bottom),
+                    lineH, opts.wrapCalendarEntries);
+            };
 
             if (showMoadim)
             {
                 for (auto& ho : hols)
                 {
-                    if (lines >= maxLn) break;
+                    if (yOff + lineH > bottom) break;
                     if (ho.flags & (HOLIDAY_SHABBOS_MEVAR | HOLIDAY_SPECIAL_SHAB)) continue;
                     std::wstring txt = ho.name;
                     if (!ho.subtitle.empty()) txt += L" - " + ho.subtitle;
                     pDC->SetTextColor(CLR_HOLIDAY_TXT);
-                    CRect rHol(rCell.left + mg, yOff, rCell.right - mg, yOff + lineH);
-                    DrawTextFit(pDC, txt, rHol,
-                        DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_SINGLELINE);
-                    yOff += lineH; lines++;
+                    drawEntry(txt);
                 }
             }
-            if (showPar && GetDayOfWeek(g) == SHABBAT && lines < maxLn)
+            if (showPar && GetDayOfWeek(g) == SHABBAT && yOff + lineH <= bottom)
             {
                 ParashaInfo par = GetParasha(h, isIsrael);
                 if (!par.name.empty())
@@ -393,54 +510,41 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
                     if (par.isCombined && !par.name2.empty())
                         pt += L" - " + par.name2;
                     pDC->SetTextColor(RGB(30, 80, 160));
-                    CRect rP(rCell.left + mg, yOff, rCell.right - mg, yOff + lineH);
-                    DrawTextFit(pDC, pt, rP,
-                        DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_SINGLELINE);
-                    yOff += lineH; lines++;
+                    drawEntry(pt);
                 }
             }
-            if (omer.isOmerDay && lines < maxLn)
+            if (omer.isOmerDay && yOff + lineH <= bottom)
             {
                 CString ot; ot.Format(L"Day %d Omer", omer.day);
                 pDC->SetTextColor(RGB(100, 80, 150));
-                CRect rO(rCell.left + mg, yOff, rCell.right - mg, yOff + lineH);
-                DrawTextFit(pDC, ot, rO, DT_LEFT | DT_TOP | DT_SINGLELINE);
-                yOff += lineH; lines++;
+                drawEntry(ot.GetString());
             }
 
-            // User (web calendar) events
-            if (pFrame && lines < maxLn)
+            if (opts.includePersonalCalendars && pFrame && yOff + lineH <= bottom)
             {
                 auto userEvts = pFrame->GetUserEventsForDate(g);
-                for (auto& ev : userEvts)
-                {
-                    if (lines >= maxLn) break;
-                    pDC->SetTextColor(RGB(120, 30, 120));
-                    CRect rEv(rCell.left + mg, yOff, rCell.right - mg, yOff + lineH);
-                    DrawTextFit(pDC, ev, rEv,
-                        DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_SINGLELINE);
-                    yOff += lineH; lines++;
-                }
+                pDC->SelectObject(&fontSmall);
+                pDC->SetTextColor(RGB(120, 30, 120));
+                int used = DrawCalendarEntries(pDC,
+                    CRect(rCell.left + mg, yOff, rCell.right - mg,
+                        bottom),
+                    lineH, userEvts, opts.wrapCalendarEntries);
+                yOff += used;
             }
 
             // Zmanim labels (candle / motz / chatzos)
             if (pFrame)
             {
                 auto [candleStr, motzStr] = pFrame->GetCellZmanimLabels(g, h, hols);
-                if (!candleStr.empty() && lines < maxLn)
+                if (!candleStr.empty() && yOff + lineH <= bottom)
                 {
                     pDC->SetTextColor(RGB(180, 80, 0));
-                    CRect rZ(rCell.left + mg, yOff, rCell.right - mg, yOff + lineH);
-                    DrawTextFit(pDC, candleStr, rZ,
-                        DT_LEFT | DT_TOP | DT_SINGLELINE);
-                    yOff += lineH; lines++;
+                    drawEntry(candleStr);
                 }
-                if (!motzStr.empty() && lines < maxLn)
+                if (!motzStr.empty() && yOff + lineH <= bottom)
                 {
                     pDC->SetTextColor(RGB(0, 80, 160));
-                    CRect rZ(rCell.left + mg, yOff, rCell.right - mg, yOff + lineH);
-                    DrawTextFit(pDC, motzStr, rZ,
-                        DT_LEFT | DT_TOP | DT_SINGLELINE);
+                    drawEntry(motzStr);
                 }
             }
         }
@@ -522,7 +626,7 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
             pDC->SetTextColor(RGB(255,255,255));
             pDC->SelectObject(&fontTbl);
             // Label column header
-            DrawTextFit(pDC, L"Week / Parasha",
+            DrawTextFit(pDC, weekly ? L"Date" : L"Week / Parasha",
                 CRect(tblColX[0]+2, hdrRowY, tblColX[1], hdrRowY+hdrRowH),
                 DT_LEFT|DT_VCENTER|DT_SINGLELINE);
             // Data column headers (only visible columns)
@@ -535,55 +639,38 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
 
             // Data rows
             int dataY = hdrRowY + hdrRowH;
-            // Count shabboses in this month to size rows
-            int numShabRows = 0;
-            for (int w = 0; w < numRows; w++) {
-                long shabJDN = jdn0 + w * 7 + 6;
-                if (opts.hebrewPrint)
-                {
-                    HebrewDate hTest = JDNToHebrew(shabJDN);
-                    if (hTest.year == year && hTest.month == month) numShabRows++;
-                }
-                else
-                {
-                    GregorianDate ts = JDNToGregorian(shabJDN);
-                    if (ts.year == year && ts.month == month) numShabRows++;
-                }
-            }
-            int dataRowH = max(4, (contentBottom - dataY) / max(1, numShabRows));
-
-            int drawnRows = 0;
-            for (int w = 0; w < numRows; w++)
+            std::vector<long> tableDates;
+            for (int day = weekly ? 0 : 6; day < numRows * 7; day += weekly ? 1 : 7)
             {
-                long         shabJDN = jdn0 + w * 7 + 6;
-                GregorianDate shab   = JDNToGregorian(shabJDN);
-                if (opts.hebrewPrint)
-                {
-                    HebrewDate hTest = JDNToHebrew(shabJDN);
-                    if (hTest.year != year || hTest.month != month) continue;
-                }
-                else if (shab.year != year || shab.month != month)
-                    continue;  // skip out-of-month shabbos
-                int ry = dataY + drawnRows * dataRowH;
-                drawnRows++;
-                COLORREF rowBg = (drawnRows % 2 == 0) ? RGB(248,250,255) : RGB(235,242,255);
+                long jdn = jdn0 + day;
+                if (isInRange(JDNToGregorian(jdn), JDNToHebrew(jdn)))
+                    tableDates.push_back(jdn);
+            }
+            int tableRows = static_cast<int>(tableDates.size());
+            int dataRowH = max(4, (contentBottom - dataY) / max(1, tableRows));
+
+            for (int row = 0; row < tableRows; row++)
+            {
+                long jdn = tableDates[row];
+                GregorianDate date = JDNToGregorian(jdn);
+                int weekday = GetDayOfWeek(date);
+                int ry = dataY + row * dataRowH;
+                COLORREF rowBg = (row % 2 == 0) ? RGB(235,242,255) : RGB(248,250,255);
                 pDC->FillSolidRect(CRect(x0, ry, x0+W, ry+dataRowH), rowBg);
                 pDC->SetBkMode(TRANSPARENT);
 
-                // Candle lighting from Friday (col 5)
-                long         friJDN  = jdn0 + w * 7 + 5;
-                GregorianDate fri    = JDNToGregorian(friJDN);
-                HebrewDate    hShab  = JDNToHebrew(shabJDN);
-
-                ParashaInfo par = GetParasha(hShab, isIsrael);
                 CString lbl;
-                lbl.Format(L"Shab %d/%d", shab.month, shab.day);
-                if (!par.name.empty())
+                lbl.Format(L"%s %d/%d", weekly ? kDays[weekday] : L"Shab", date.month, date.day);
+                if (weekday == SHABBAT)
                 {
-                    lbl += L"  ";
-                    lbl += par.name.c_str();
-                    if (par.isCombined && !par.name2.empty())
-                    { lbl += L" - "; lbl += par.name2.c_str(); }
+                    ParashaInfo par = GetParasha(JDNToHebrew(jdn), isIsrael);
+                    if (!par.name.empty())
+                    {
+                        lbl += L"  ";
+                        lbl += par.name.c_str();
+                        if (par.isCombined && !par.name2.empty())
+                        { lbl += L" - "; lbl += par.name2.c_str(); }
+                    }
                 }
                 pDC->SelectObject(&fontTbl);
                 pDC->SetTextColor(RGB(30,30,80));
@@ -591,22 +678,25 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
                     CRect(x0+2, ry, x0+lblW-2, ry+dataRowH),
                     DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
 
-                // Shabbos zmanim (most times from Saturday)
-                bool         shabDst = IsDST(shab, pFrame->m_location);
-                ZmanimResult z       = CalculateZmanim(shab, pFrame->m_location, shabDst);
-
-                // Candle lighting: Friday shkia minus offset
-                bool         friDst  = IsDST(fri, pFrame->m_location);
-                ZmanimResult zFri    = CalculateZmanim(fri, pFrame->m_location, friDst);
-                zFri.candleLighting  = AddMinutes(zFri.shkia,
-                                           -theApp.m_settings.candleLightingMinutes);
+                ZmanimResult z = CalculateZmanim(date, pFrame->m_location,
+                    IsDST(date, pFrame->m_location));
+                TimeOfDay candleLighting{};
+                if (!weekly)
+                {
+                    GregorianDate friday = JDNToGregorian(jdn - 1);
+                    ZmanimResult zFri = CalculateZmanim(friday, pFrame->m_location,
+                        IsDST(friday, pFrame->m_location));
+                    candleLighting = AddMinutes(zFri.shkia, -theApp.m_settings.candleLightingMinutes);
+                }
+                else if (weekday == FRIDAY)
+                    candleLighting = AddMinutes(z.shkia, -theApp.m_settings.candleLightingMinutes);
 
                 const TimeOfDay* kAllT[15] = {
                     &z.alot_GRA,         &z.misheyakir_11,    &z.hanetz,
                     &z.sofShema_MA72,    &z.sofShema_GRA,
                     &z.sofTefilla_MA72,  &z.sofTefilla_GRA,
                     &z.chatzot,          &z.minchaGedola_GRA, &z.minchaKetana_GRA,
-                    &z.plagMincha_GRA,   &zFri.candleLighting,
+                    &z.plagMincha_GRA,   &candleLighting,
                     &z.shkia,            &z.tzeit_GRA,
                     nullptr              // placeholder for sha'a (handled separately)
                 };
@@ -638,7 +728,7 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
             CPen* pOldT = pDC->SelectObject(&penTbl);
             pDC->MoveTo(x0, tblTop);  pDC->LineTo(x0+W, tblTop);
             pDC->MoveTo(x0, hdrRowY); pDC->LineTo(x0+W, hdrRowY);
-            for (int r = 0; r <= numShabRows; r++)
+            for (int r = 0; r <= tableRows; r++)
             {
                 int gy = dataY + r * dataRowH;
                 pDC->MoveTo(x0, gy); pDC->LineTo(x0+W, gy);
@@ -646,7 +736,7 @@ void DrawCalMonthPage(CDC* pDC, const CRect& rcPage,
             for (int c = 0; c <= numDataCols + 1; c++)
             {
                 pDC->MoveTo(tblColX[c], tblTop);
-                pDC->LineTo(tblColX[c], dataY + numShabRows*dataRowH);
+                pDC->LineTo(tblColX[c], dataY + tableRows * dataRowH);
             }
             pDC->SelectObject(pOldT);
         }
@@ -676,6 +766,7 @@ std::vector<std::pair<int, int>> BuildPageList(
     std::vector<std::pair<int, int>> pages;
     switch (opts.range)
     {
+    case CalPrintOptions::RANGE_WEEK:
     case CalPrintOptions::RANGE_MONTH:
         pages.push_back({ viewYear, viewMonth });
         break;
@@ -796,77 +887,531 @@ static void DrawCalendarPrintSheet(CDC* pDC, const CRect& rcContent,
 // Shows CPrintDialog (standard Windows print dialog) and prints.
 // =============================================================================
 
-bool DoPrint(const CalPrintOptions& opts, CMainFrame* pFrame)
+// Common dialogs may replace their movable handles. Keep independent snapshots
+// for previews, and release the final handles returned by each dialog.
+static HGLOBAL RestorePrintData(const std::vector<BYTE>& data)
 {
-    CPrintDialog pd(FALSE);
-    pd.m_pd.Flags |= PD_RETURNDC | PD_NOPAGENUMS | PD_NOCURRENTPAGE;
-
-    // Pre-apply orientation into a DEVMODE so the dialog inherits it
-    HGLOBAL hDM = GlobalAlloc(GHND, sizeof(DEVMODE));
-    if (hDM)
+    if (data.empty()) return nullptr;
+    HGLOBAL handle = GlobalAlloc(GHND, data.size());
+    if (auto ptr = GlobalLock(handle))
     {
-        DEVMODE* dm = (DEVMODE*)GlobalLock(hDM);
-        if (dm)
+        memcpy(ptr, data.data(), data.size());
+        GlobalUnlock(handle);
+        return handle;
+    }
+    GlobalFree(handle);
+    return nullptr;
+}
+
+static std::vector<BYTE> SavePrintData(HGLOBAL handle)
+{
+    std::vector<BYTE> bytes;
+    if (auto ptr = static_cast<const BYTE*>(GlobalLock(handle)))
+    {
+        bytes.assign(ptr, ptr + GlobalSize(handle));
+        GlobalUnlock(handle);
+    }
+    return bytes;
+}
+
+template<class Options>
+static void LoadPrinter(const Options& opts, HGLOBAL& mode, HGLOBAL& names)
+{
+    mode = RestorePrintData(opts.deviceMode);
+    names = RestorePrintData(opts.deviceNames);
+    if (!mode && !names)
+    {
+        PRINTDLGW defaults = { sizeof(defaults) };
+        defaults.Flags = PD_RETURNDEFAULT;
+        PrintDlgW(&defaults);
+        mode = defaults.hDevMode;
+        names = defaults.hDevNames;
+    }
+    if (auto dm = static_cast<DEVMODEW*>(GlobalLock(mode)))
+    {
+        dm->dmFields |= DM_ORIENTATION;
+        dm->dmOrientation = opts.landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
+        GlobalUnlock(mode);
+    }
+}
+
+// Keep the complete driver DEVMODE, including its private data, so the
+// Windows dialogs can open on the same queue and form as the in-app controls.
+#pragma comment(lib, "winspool.lib")
+static CString QueueName(const PrintPaper& paper)
+{
+    if (paper.deviceNames.empty()) return {};
+    auto names = reinterpret_cast<const DEVNAMES*>(paper.deviceNames.data());
+    return reinterpret_cast<const wchar_t*>(names) + names->wDeviceOffset;
+}
+
+void PrintDestinationControls::Create(CWnd* owner, CFont* font, int width, PrintPaper& paper)
+{
+    printerLabel.Create(L"Printer", WS_CHILD | WS_VISIBLE, CRect(12, 12, 68, 32), owner);
+    paperLabel.Create(L"Paper size", WS_CHILD | WS_VISIBLE, CRect(12, 42, 80, 64), owner);
+    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL;
+    printers.Create(style, CRect(84, 8, width - 12, 200), owner, 1202);
+    papers.Create(style, CRect(84, 38, width - 259, 230), owner, 1203);
+    documentForm.Create(L"Select paper size by document page size",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        CRect(width-252,38,width-5,63),owner,1221);
+    documentForm.SetFont(font);
+    for (CWnd* control : std::initializer_list<CWnd*>{&printerLabel, &paperLabel, &printers, &papers})
+        control->SetFont(font);
+
+    DWORD bytes = 0, count = 0;
+    DWORD flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+    EnumPrintersW(flags, nullptr, 4, nullptr, 0, &bytes, &count);
+    std::vector<BYTE> queues(bytes);
+    if (bytes && EnumPrintersW(flags, nullptr, 4, queues.data(), bytes, &bytes, &count))
+    {
+        auto items = reinterpret_cast<PRINTER_INFO_4W*>(queues.data());
+        for (DWORD i = 0; i < count; ++i) printers.AddString(items[i].pPrinterName);
+    }
+    PRINTDLGW defaults = {sizeof(defaults)};
+    defaults.Flags = PD_RETURNDEFAULT;
+    if (PrintDlgW(&defaults))
+    {
+        paper.deviceNames = SavePrintData(defaults.hDevNames);
+        paper.deviceMode = SavePrintData(defaults.hDevMode);
+    }
+    GlobalFree(defaults.hDevNames);
+    GlobalFree(defaults.hDevMode);
+    Refresh(paper);
+    if (printers.GetCurSel() == CB_ERR && printers.GetCount())
+    {
+        printers.SetCurSel(0);
+        OnPrinter(paper);
+    }
+}
+
+void PrintDestinationControls::Refresh(PrintPaper& paper)
+{
+    CString name = QueueName(paper);
+    papers.ResetContent();
+    ids.clear();
+    sizes.clear();
+    papers.EnableWindow(FALSE);
+    if (name.IsEmpty() || paper.deviceMode.empty()) return;
+    int index = printers.FindStringExact(-1, name);
+    printers.SetCurSel(index == CB_ERR ? printers.AddString(name) : index);
+    auto dm = reinterpret_cast<DEVMODEW*>(paper.deviceMode.data());
+    int count = DeviceCapabilitiesW(name, nullptr, DC_PAPERS, nullptr, dm);
+    if (count <= 0) return;
+    std::vector<wchar_t> labels(count * 64);
+    ids.resize(count);
+    sizes.resize(count);
+    if (DeviceCapabilitiesW(name, nullptr, DC_PAPERNAMES, labels.data(), dm) != count ||
+        DeviceCapabilitiesW(name, nullptr, DC_PAPERS, reinterpret_cast<wchar_t*>(ids.data()), dm) != count ||
+        DeviceCapabilitiesW(name, nullptr, DC_PAPERSIZE, reinterpret_cast<wchar_t*>(sizes.data()), dm) != count)
+        return;
+    for (int i = 0; i < count; ++i)
+    {
+        const wchar_t* label = labels.data() + i * 64;
+        papers.AddString(CString(label, (int)wcsnlen(label, 64)));
+        if (ids[i] == static_cast<WORD>(dm->dmPaperSize))
         {
-            ZeroMemory(dm, sizeof(DEVMODE));
-            dm->dmSize       = sizeof(DEVMODE);
-            dm->dmFields     = DM_ORIENTATION;
-            dm->dmOrientation = opts.landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
-            GlobalUnlock(hDM);
+            papers.SetCurSel(i);
+            paper.shortEdge = min(sizes[i].x, sizes[i].y) / 254.f;
+            paper.longEdge = max(sizes[i].x, sizes[i].y) / 254.f;
         }
-        pd.m_pd.hDevMode = hDM;
     }
+    if (papers.GetCurSel() == CB_ERR)
+        papers.SetCurSel(papers.AddString(L"Current printer form"));
+    papers.EnableWindow(TRUE);
+}
 
-    if (pd.DoModal() != IDOK)
+void PrintDestinationControls::OnPrinter(PrintPaper& paper)
+{
+    int index = printers.GetCurSel();
+    if (index == CB_ERR) return;
+    CString name;
+    printers.GetLBText(index, name);
+    HANDLE handle = nullptr;
+    std::wstring queue(name.GetString());
+    if (OpenPrinterW(queue.data(), &handle, nullptr))
     {
-        if (hDM) GlobalFree(hDM);
-        return false;
+        LONG bytes = DocumentPropertiesW(nullptr, handle, queue.data(), nullptr, nullptr, 0);
+        std::vector<BYTE> mode(max(0L, bytes));
+        auto dm = reinterpret_cast<DEVMODEW*>(mode.data());
+        bool loaded = bytes > 0 && DocumentPropertiesW(nullptr, handle, queue.data(),
+            dm, nullptr, DM_OUT_BUFFER) == IDOK;
+        ClosePrinter(handle);
+        if (loaded)
+        {
+            // The spooler resolves the port from the queue name.
+            WORD offset = sizeof(DEVNAMES) / sizeof(wchar_t);
+            std::vector<BYTE> buffer(sizeof(DEVNAMES) + (queue.size() + 2) * sizeof(wchar_t));
+            auto names = reinterpret_cast<DEVNAMES*>(buffer.data());
+            names->wDriverOffset = names->wOutputOffset = offset;
+            names->wDeviceOffset = offset + 1;
+            memcpy(reinterpret_cast<wchar_t*>(names) + names->wDeviceOffset,
+                queue.c_str(), (queue.size() + 1) * sizeof(wchar_t));
+            paper.deviceNames = std::move(buffer);
+            paper.deviceMode = std::move(mode);
+            Refresh(paper);
+            if (documentForm.GetCheck()) ApplyDocumentForm(paper,true);
+            return;
+        }
     }
+    printers.SetCurSel(printers.FindStringExact(-1, QueueName(paper)));
+    AfxMessageBox(L"Windows could not open that printer.");
+}
 
-    HDC hDC = pd.GetPrinterDC();
-    if (!hDC)
+void PrintDestinationControls::OnPaper(PrintPaper& paper)
+{
+    int i = papers.GetCurSel();
+    if (i < 0 || i >= (int)ids.size() || paper.deviceMode.empty()) return;
+    auto dm = reinterpret_cast<DEVMODEW*>(paper.deviceMode.data());
+    dm->dmFields &= ~(DM_PAPERWIDTH | DM_PAPERLENGTH | DM_FORMNAME);
+    dm->dmFields |= DM_PAPERSIZE;
+    dm->dmPaperSize = ids[i];
+    paper.shortEdge = min(sizes[i].x, sizes[i].y) / 254.f;
+    paper.longEdge = max(sizes[i].x, sizes[i].y) / 254.f;
+}
+
+void PrintDestinationControls::ApplyDocumentForm(PrintPaper& paper, bool remember)
+{
+    if (!documentForm.GetCheck())
     {
-        if (hDM) GlobalFree(hDM);
-        return false;
+        papers.EnableWindow(!ids.empty());
+        if (remember && manualForm >= 0 && manualForm < (int)ids.size())
+        {
+            papers.SetCurSel(manualForm);
+            OnPaper(paper);
+        }
+        return;
+    }
+    if (remember) manualForm = papers.GetCurSel();
+    for (int i = 0; i < (int)sizes.size(); ++i)
+    {
+        // WinLuach's logical document is US Letter. Drivers report tenths of a millimeter.
+        if (abs(min(sizes[i].x,sizes[i].y)-2159)<=2 && abs(max(sizes[i].x,sizes[i].y)-2794)<=2)
+        {
+            papers.SetCurSel(i);
+            OnPaper(paper);
+            papers.EnableWindow(FALSE);
+            return;
+        }
+    }
+    documentForm.SetCheck(BST_UNCHECKED);
+    AfxMessageBox(L"This printer does not offer the document's Letter paper size. The selected paper will be used.");
+}
+
+template<class Options>
+static void EditPageSetup(CWnd* owner, Options& opts, CButton& portrait, CButton& landscape,
+                          CEdit& top, CEdit& bottom, CEdit& left, CEdit& right)
+{
+    PAGESETUPDLGW setup = { sizeof(setup) };
+    setup.hwndOwner = owner->GetSafeHwnd();
+    setup.Flags = PSD_INTHOUSANDTHSOFINCHES | PSD_MARGINS;
+    setup.rtMargin = { LONG(opts.mLeft * 1000), LONG(opts.mTop * 1000),
+                       LONG(opts.mRight * 1000), LONG(opts.mBot * 1000) };
+    LoadPrinter(opts, setup.hDevMode, setup.hDevNames);
+    if (PageSetupDlgW(&setup))
+    {
+        opts.deviceMode = SavePrintData(setup.hDevMode);
+        opts.deviceNames = SavePrintData(setup.hDevNames);
+        if (auto dm = static_cast<DEVMODEW*>(GlobalLock(setup.hDevMode)))
+        {
+            opts.landscape = dm->dmOrientation == DMORIENT_LANDSCAPE;
+            GlobalUnlock(setup.hDevMode);
+        }
+        opts.shortEdge = min(setup.ptPaperSize.x, setup.ptPaperSize.y) / 1000.f;
+        opts.longEdge = max(setup.ptPaperSize.x, setup.ptPaperSize.y) / 1000.f;
+        portrait.SetCheck(!opts.landscape);
+        landscape.SetCheck(opts.landscape);
+        auto setMargin = [](CEdit& edit, LONG value) {
+            CString text; text.Format(L"%.3f", value / 1000.0);
+            edit.SetWindowText(text);
+        };
+        setMargin(top, setup.rtMargin.top);
+        setMargin(bottom, setup.rtMargin.bottom);
+        setMargin(left, setup.rtMargin.left);
+        setMargin(right, setup.rtMargin.right);
+    }
+    GlobalFree(setup.hDevMode);
+    GlobalFree(setup.hDevNames);
+}
+
+template<class Options>
+static HDC ChoosePrintPages(const Options& opts, int count, int& first, int& last)
+{
+    PRINTDLGW dlg = { sizeof(dlg) };
+    dlg.hwndOwner = GetActiveWindow();
+    dlg.Flags = PD_RETURNDC | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE;
+    if (opts.pageChoice != PageChoice::All || count <= 1 || count > USHRT_MAX) dlg.Flags |= PD_NOPAGENUMS;
+    dlg.nCopies = 1;
+    dlg.nMinPage = dlg.nFromPage = 1;
+    dlg.nMaxPage = dlg.nToPage = static_cast<WORD>(min(count, USHRT_MAX));
+    LoadPrinter(opts, dlg.hDevMode, dlg.hDevNames);
+    BOOL accepted = PrintDlgW(&dlg);
+    GlobalFree(dlg.hDevMode);
+    GlobalFree(dlg.hDevNames);
+    first = (dlg.Flags & PD_PAGENUMS) ? dlg.nFromPage - 1 : 0;
+    last = (dlg.Flags & PD_PAGENUMS) ? dlg.nToPage : INT_MAX;
+    return accepted ? dlg.hDC : nullptr;
+}
+
+template<class Options>
+static CRect PrintableContent(CDC& dc, const Options& opts)
+{
+    const int dx = dc.GetDeviceCaps(LOGPIXELSX), dy = dc.GetDeviceCaps(LOGPIXELSY);
+    const int x = dc.GetDeviceCaps(PHYSICALOFFSETX), y = dc.GetDeviceCaps(PHYSICALOFFSETY);
+    CRect printable(0, 0, dc.GetDeviceCaps(HORZRES), dc.GetDeviceCaps(VERTRES));
+    CRect margins(int(opts.mLeft * dx) - x, int(opts.mTop * dy) - y,
+        dc.GetDeviceCaps(PHYSICALWIDTH) - int(opts.mRight * dx) - x,
+        dc.GetDeviceCaps(PHYSICALHEIGHT) - int(opts.mBot * dy) - y);
+    CRect content;
+    if (!content.IntersectRect(printable, margins)) return printable;
+    return content;
+}
+
+static CRect NumberedContent(CDC* dc, CRect page, bool enabled, int index, int count)
+{
+    if (enabled && count > 1)
+    {
+        int height = max(1, page.Height() / 35);
+        CRect label(page.left, page.bottom - height, page.right, page.bottom);
+        CFont font;
+        font.CreateFont(-max(1, height * 3 / 4), 0, 0, 0, FW_NORMAL, 0, 0, 0,
+            DEFAULT_CHARSET, 0, 0, DEFAULT_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        int saved = dc->SaveDC();
+        dc->SelectObject(&font);
+        dc->SetTextColor(RGB(80,80,80));
+        dc->SetBkMode(TRANSPARENT);
+        CString text; text.Format(L"Page %d of %d", index + 1, count);
+        dc->DrawText(text, label, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        dc->RestoreDC(saved);
+        page.bottom -= height;
+    }
+    return page;
+}
+
+// All sheet geometry is in thousandths of an inch. Render each logical
+// Letter page in a fixed coordinate system so text wraps identically at every zoom.
+struct SheetGeometry
+{
+    CSize paper;
+    CRect content;
+};
+
+template<class Options>
+static SheetGeometry MeasureSheet(const Options& opts, CDC* printer = nullptr)
+{
+    CDC info;
+    if (!printer && !opts.deviceMode.empty())
+    {
+        auto mode = opts.deviceMode;
+        auto dm = reinterpret_cast<DEVMODEW*>(mode.data());
+        dm->dmFields |= DM_ORIENTATION;
+        dm->dmOrientation = opts.landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
+        info.Attach(CreateICW(L"WINSPOOL", QueueName(opts), nullptr, dm));
+        if (info.GetSafeHdc()) printer = &info;
+    }
+    if (printer)
+    {
+        int dx = printer->GetDeviceCaps(LOGPIXELSX), dy = printer->GetDeviceCaps(LOGPIXELSY);
+        auto rect = PrintableContent(*printer, opts);
+        rect.OffsetRect(printer->GetDeviceCaps(PHYSICALOFFSETX), printer->GetDeviceCaps(PHYSICALOFFSETY));
+        if (dx > 0 && dy > 0)
+            return { CSize(MulDiv(printer->GetDeviceCaps(PHYSICALWIDTH),1000,dx),
+                           MulDiv(printer->GetDeviceCaps(PHYSICALHEIGHT),1000,dy)),
+                     CRect(MulDiv(rect.left,1000,dx), MulDiv(rect.top,1000,dy),
+                           MulDiv(rect.right,1000,dx), MulDiv(rect.bottom,1000,dy)) };
+    }
+    CSize size(int(1000*(opts.landscape ? opts.longEdge : opts.shortEdge)),
+               int(1000*(opts.landscape ? opts.shortEdge : opts.longEdge)));
+    CRect content(int(opts.mLeft*1000), int(opts.mTop*1000),
+                  size.cx-int(opts.mRight*1000), size.cy-int(opts.mBot*1000));
+    if (content.IsRectEmpty()) content = CRect(CPoint(),size);
+    return {size, content};
+}
+
+using PrintPageFn = std::function<void(CDC&, const CRect&, int)>;
+
+struct SheetPlan
+{
+    CSize source;
+    int columns = 1, rows = 1, sides;
+    PrintScale mode;
+    double zoom;
+    bool rotated = false, centered;
+
+    SheetPlan(const SheetGeometry& sheet, const PrintPaper& opts, int pages)
+        : source(sheet.paper.cx > sheet.paper.cy ? CSize(10000,7500) : CSize(7500,10000)),
+          sides(pages), mode(opts.scaling), zoom(opts.zoomPercent / 100.), centered(opts.autoCenter)
+    {
+        double width = sheet.content.Width() / (mode == PrintScale::Booklet ? 2. : 1.);
+        double height = sheet.content.Height();
+        rotated = opts.autoRotate && min(width/source.cy,height/source.cx) >
+                                     min(width/source.cx,height/source.cy);
+        if (rotated) std::swap(source.cx,source.cy);
+        if (mode == PrintScale::Tile)
+        {
+            columns = (source.cx-1)/max(1,sheet.content.Width())+1;
+            rows = (source.cy-1)/max(1,sheet.content.Height())+1;
+            sides = int(min((long long)INT_MAX, (long long)pages*columns*rows));
+        }
+        if (mode == PrintScale::Booklet) sides = ((pages+3)/4)*2;
     }
 
+    void Draw(CDC& dc, CRect area, const SheetGeometry& sheet, int side,
+              int pages, bool numbers, const PrintPageFn& render) const
+    {
+        if (area.IsRectEmpty() || sheet.content.IsRectEmpty()) return;
+        auto place = [&](int page, CRect slot, double physicalWidth, double physicalHeight,
+                         int tileX, int tileY) {
+            if (page >= pages || page < 0 || slot.IsRectEmpty()) return;
+            double fit = min(physicalWidth/source.cx, physicalHeight/source.cy);
+            double scale = fit;
+            if (mode == PrintScale::Reduce) scale = min(1., fit);
+            if (mode == PrintScale::Zoom) scale = zoom;
+            if (mode == PrintScale::None || mode == PrintScale::Tile) scale = 1.;
+            int w = max(1,int(std::lround(source.cx*scale*slot.Width()/physicalWidth)));
+            int h = max(1,int(std::lround(source.cy*scale*slot.Height()/physicalHeight)));
+            int x = slot.left + (centered && (mode != PrintScale::Tile || columns == 1) ? (slot.Width()-w)/2 : 0) - tileX*slot.Width();
+            int y = slot.top + (centered && (mode != PrintScale::Tile || rows == 1) ? (slot.Height()-h)/2 : 0) - tileY*slot.Height();
+            int saved = dc.SaveDC();
+            dc.IntersectClipRect(slot);
+            dc.SetMapMode(MM_ANISOTROPIC);
+            dc.SetWindowExt(source.cx/10,source.cy/10);
+            dc.SetViewportExt(w,h);
+            dc.SetViewportOrg(x,y);
+            CRect logical(0,0,source.cx/10,source.cy/10);
+            if (rotated)
+            {
+                ::SetGraphicsMode(dc.GetSafeHdc(),GM_ADVANCED);
+                XFORM turn = {0,1,-1,0,float(logical.Width()),0};
+                ::SetWorldTransform(dc.GetSafeHdc(),&turn);
+                std::swap(logical.right,logical.bottom);
+            }
+            render(dc, NumberedContent(&dc, logical, numbers, page, pages), page);
+            dc.RestoreDC(saved);
+        };
+        if (mode == PrintScale::Booklet)
+        {
+            int outer = sides*2-1-side, inner = side;
+            int left = side%2 ? inner : outer, right = side%2 ? outer : inner;
+            int middle = area.CenterPoint().x;
+            place(left, CRect(area.left,area.top,middle,area.bottom),
+                sheet.content.Width()/2.,sheet.content.Height(),0,0);
+            place(right, CRect(middle,area.top,area.right,area.bottom),
+                sheet.content.Width()/2.,sheet.content.Height(),0,0);
+        }
+        else
+            place(side/columns/rows, area, sheet.content.Width(),sheet.content.Height(),
+                  side%columns,(side/columns)%rows);
+    }
+};
+
+template<class Options>
+static int PreviewSheet(CDC& dc, CRect area, const Options& opts, int pages, int index,
+                        const PrintPageFn& render)
+{
+    auto sheet = MeasureSheet(opts);
+    SheetPlan plan(sheet,opts,pages);
+    dc.FillSolidRect(area, RGB(115,115,115));
+    area.DeflateRect(6,6);
+    if (area.IsRectEmpty() || sheet.paper.cx<=0 || sheet.paper.cy<=0) return plan.sides;
+    double factor = min(double(area.Width())/sheet.paper.cx,double(area.Height())/sheet.paper.cy);
+    CSize size(int(sheet.paper.cx*factor),int(sheet.paper.cy*factor));
+    CPoint origin = area.CenterPoint()-CSize(size.cx/2,size.cy/2);
+    dc.FillSolidRect(CRect(origin,size),RGB(255,255,255));
+    auto& c = sheet.content;
+    CRect bounds(int(c.left*factor),int(c.top*factor),int(c.right*factor),int(c.bottom*factor));
+    bounds.OffsetRect(origin);
+    if (plan.sides) plan.Draw(dc,bounds,sheet,min(index,plan.sides-1),pages,opts.numberPages,render);
+    return plan.sides;
+}
+
+static bool RequestedSides(const PrintPaper& opts, int count, std::vector<int>& sides)
+{
+    sides.clear();
+    if (count <= 0) return false;
+    if (opts.pageChoice == PageChoice::All) return true;
+    if (opts.pageChoice == PageChoice::Selected)
+        sides = opts.selectedSides;
+    else if (opts.pageChoice == PageChoice::Pages)
+    {
+        const wchar_t* cursor = opts.pageText.GetString();
+        auto spaces = [&] { while (iswspace(*cursor)) ++cursor; };
+        auto number = [&](int& value) {
+            spaces();
+            if (*cursor < L'0' || *cursor > L'9') return false;
+            value = 0;
+            while (*cursor >= L'0' && *cursor <= L'9')
+            {
+                int digit = *cursor++ - L'0';
+                if (value > (INT_MAX-digit)/10) return false;
+                value = value*10 + digit;
+            }
+            spaces();
+            return value >= 1 && value <= count;
+        };
+        do
+        {
+            int first, last;
+            if (!number(first)) return false;
+            last = first;
+            if (*cursor == L'-')
+            {
+                ++cursor;
+                if (!number(last) || last < first) return false;
+            }
+            for (int page = first-1; page < last; ++page) sides.push_back(page);
+            if (!*cursor) break;
+            if (*cursor++ != L',') return false;
+        } while (true);
+    }
+    else sides.push_back(opts.currentSide);
+    std::sort(sides.begin(),sides.end());
+    sides.erase(std::unique(sides.begin(),sides.end()),sides.end());
+    return !sides.empty() && sides.front()>=0 && sides.back()<count;
+}
+
+static void RangeError(int count)
+{
+    CString msg;
+    msg.Format(L"Select at least one preview page, or enter page numbers from 1 to %d. Use commas and hyphens, for example 1,3,5-12.",count);
+    AfxMessageBox(msg);
+}
+
+template<class Options>
+static bool PrintSheets(const Options& opts, int pages, LPCWSTR name, const PrintPageFn& render)
+{
+    SheetPlan preview(MeasureSheet(opts),opts,pages);
+    std::vector<int> requested;
+    if (!RequestedSides(opts,preview.sides,requested)) { RangeError(preview.sides); return false; }
+    int first,last;
     CDC dc;
-    dc.Attach(hDC);
-
-    int dpiX  = dc.GetDeviceCaps(LOGPIXELSX);
-    int dpiY  = dc.GetDeviceCaps(LOGPIXELSY);
-    int pageW = dc.GetDeviceCaps(HORZRES);
-    int pageH = dc.GetDeviceCaps(VERTRES);
-
-    int mL = (int)(opts.mLeft  * dpiX);
-    int mR = (int)(opts.mRight * dpiX);
-    int mT = (int)(opts.mTop   * dpiY);
-    int mB = (int)(opts.mBot   * dpiY);
-
-    CRect rcContent(mL, mT, pageW - mR, pageH - mB);
-    if (rcContent.IsRectEmpty()) rcContent = CRect(0, 0, pageW, pageH);
-
-    DOCINFO di  = { sizeof(DOCINFO) };
-    di.lpszDocName = L"WinLuach Calendar";
-
-    auto pages = BuildPageList(opts,
-        opts.hebrewPrint ? pFrame->m_viewHebrewYear  : pFrame->m_viewYear,
-        opts.hebrewPrint ? pFrame->m_viewHebrewMonth : pFrame->m_viewMonth);
-    int sheetCount = CalendarPrintSheetCount(opts, pages);
-
-    dc.StartDoc(&di);
-    for (int pageIndex = 0; pageIndex < sheetCount; ++pageIndex)
+    HDC printer = ChoosePrintPages(opts,preview.sides,first,last);
+    if (!printer) return false;
+    dc.Attach(printer);
+    auto sheet = MeasureSheet(opts,&dc);
+    SheetPlan plan(sheet,opts,pages);
+    if (!RequestedSides(opts,plan.sides,requested)) { RangeError(plan.sides); return false; }
+    DOCINFO doc = {sizeof(doc)};
+    doc.lpszDocName = name;
+    last = min(last,plan.sides);
+    if (first >= last || dc.StartDoc(&doc)<=0) return false;
+    auto bounds = PrintableContent(dc,opts);
+    for (int i=first;i<last;++i)
     {
-        dc.StartPage();
-        DrawCalendarPrintSheet(&dc, rcContent, pages, pageIndex, pFrame, opts);
-        dc.EndPage();
+        if (!requested.empty() && !std::binary_search(requested.begin(),requested.end(),i)) continue;
+        if (dc.StartPage()<=0) { dc.AbortDoc(); return false; }
+        plan.Draw(dc,bounds,sheet,i,pages,opts.numberPages,render);
+        if (dc.EndPage()<=0) { dc.AbortDoc(); return false; }
     }
-    dc.EndDoc();
+    return dc.EndDoc()>0;
+}
 
-    dc.Detach();
-    ::DeleteDC(hDC);
-    if (hDM) GlobalFree(hDM);
-    return true;
+bool DoPrint(const CalPrintOptions& opts, CMainFrame* frame)
+{
+    auto pages = BuildPageList(opts, opts.hebrewPrint ? frame->m_viewHebrewYear : frame->m_viewYear,
+        opts.hebrewPrint ? frame->m_viewHebrewMonth : frame->m_viewMonth);
+    return PrintSheets(opts, CalendarPrintSheetCount(opts,pages), L"WinLuach Calendar",
+        [&](CDC& dc,const CRect& rect,int i){ DrawCalendarPrintSheet(&dc,rect,pages,i,frame,opts); });
 }
 
 // =============================================================================
@@ -1244,7 +1789,7 @@ static uint64_t NormalizeDayPrintZmanMask(uint64_t mask)
 
 void DrawDayPage(CDC* pDC, const CRect& rcPage,
                  const GregorianDate& g, CMainFrame* pFrame, bool showFooter,
-                 uint64_t zmanimMask)
+                 uint64_t zmanimMask, bool includePersonalCalendars, bool wrapCalendarEntries)
 {
     const int W  = rcPage.Width();
     const int H  = rcPage.Height();
@@ -1269,7 +1814,8 @@ void DrawDayPage(CDC* pDC, const CRect& rcPage,
         omer     = GetOmer(h);
         learn    = GetDailyLearning(h, g);
         if (GetDayOfWeek(g) == SHABBAT) par = GetParasha(h, pFrame->m_isIsrael);
-        userEvts = pFrame->GetUserEventsForDate(g);
+        if (includePersonalCalendars)
+            userEvts = pFrame->GetUserEventsForDate(g);
     }
 
     int fTitle = -(H * 4 / 100); if (fTitle > -8) fTitle = -8;
@@ -1318,6 +1864,11 @@ void DrawDayPage(CDC* pDC, const CRect& rcPage,
     int lblW = W * 28 / 100;
 
     auto drawSection = [&](const wchar_t* lbl) {
+        if (y + secH + 1 + rowH > bottomLimit)
+        {
+            y = bottomLimit;
+            return;
+        }
         pDC->FillSolidRect(CRect(x0, y, x0+W, y+secH), RGB(200,212,240));
         pDC->SetBkMode(TRANSPARENT);
         pDC->SetTextColor(RGB(30,50,110));
@@ -1356,9 +1907,12 @@ void DrawDayPage(CDC* pDC, const CRect& rcPage,
         }
     }
 
-    if (!userEvts.empty()) {
+    if (!userEvts.empty() && y + secH + 1 + rowH <= bottomLimit) {
         drawSection(L"Calendar Events");
-        for (auto& ev : userEvts) drawRow(L"", ev, RGB(90,20,110));
+        pDC->SelectObject(&fontRow);
+        pDC->SetTextColor(RGB(90,20,110));
+        y += DrawCalendarEntries(pDC, CRect(x0+8, y, x0+W-8, bottomLimit),
+            rowH, userEvts, wrapCalendarEntries);
     }
 
     bool anyLearn = !learn.dafYomi.empty() || !learn.yerushalmi.empty() ||
@@ -2217,39 +2771,7 @@ bool DoPrintZmanimMonth(int year, int month, CMainFrame* pFrame, uint32_t colMas
 
 bool DoPrintDay(const GregorianDate& g, CMainFrame* pFrame)
 {
-    auto pMask = std::make_shared<uint64_t>(
-        NormalizeDayPrintZmanMask(theApp.m_settings.printDayZmanimMask));
-    CSimplePageSetupDlg dlg(
-        [=](CDC* pDC, const CRect& rc, bool sf){
-            DrawDayPage(pDC, rc, g, pFrame, sf, *pMask);
-        },
-        L"WinLuach Day Details", theApp.m_settings.dayDetailLandscape, pFrame);
-    SimplePageOpts dayOpts;
-    dayOpts.landscape = theApp.m_settings.dayDetailLandscape;
-    dayOpts.mTop      = theApp.m_settings.dayDetailMarginTop;
-    dayOpts.mBot      = theApp.m_settings.dayDetailMarginBot;
-    dayOpts.mLeft     = theApp.m_settings.dayDetailMarginLeft;
-    dayOpts.mRight    = theApp.m_settings.dayDetailMarginRight;
-    dlg.SetInitialOpts(dayOpts);
-    dlg.SetInitialShowFooter(theApp.m_settings.dayDetailShowFooter);
-    dlg.SetDayZmanimMaskPtr(pMask);
-    INT_PTR result = dlg.DoModal();
-    // Always persist UI selections (even on cancel) so the user doesn't lose their choices
-    {
-        const SimplePageOpts& fo = dlg.GetFinalOpts();
-        theApp.m_settings.dayDetailLandscape   = fo.landscape;
-        theApp.m_settings.dayDetailMarginTop   = fo.mTop;
-        theApp.m_settings.dayDetailMarginBot   = fo.mBot;
-        theApp.m_settings.dayDetailMarginLeft  = fo.mLeft;
-        theApp.m_settings.dayDetailMarginRight = fo.mRight;
-        theApp.m_settings.dayDetailShowFooter  = dlg.GetFinalShowFooter();
-        theApp.m_settings.printDayZmanimMask   = NormalizeDayPrintZmanMask(*pMask);
-        SaveSettings(theApp.m_settings);
-    }
-    if (result == IDOK)
-    {
-    }
-    return result == IDOK;
+    return DoPrintDays({g}, pFrame);
 }
 
 static bool PrintDayPages(const std::vector<GregorianDate>& pages,
@@ -2261,60 +2783,190 @@ static bool PrintDayPages(const std::vector<GregorianDate>& pages,
     if (pages.empty())
         return false;
 
-    CPrintDialog pd(FALSE);
-    pd.m_pd.Flags |= PD_RETURNDC | PD_NOPAGENUMS | PD_NOCURRENTPAGE | PD_ALLPAGES;
+    return PrintSheets(opts,(int)pages.size(),L"WinLuach Day Details",
+        [&](CDC& dc,const CRect& rect,int i){
+            DrawDayPage(&dc,rect,pages[i],pFrame,showFooter,zmanimMask,
+                opts.includePersonalCalendars,opts.wrapCalendarEntries);
+        });
+}
 
-    HGLOBAL hDM = GlobalAlloc(GHND, sizeof(DEVMODE));
-    if (hDM)
+void PrintThumbnailList::DrawItem(LPDRAWITEMSTRUCT item)
+{
+    if (item->itemID == UINT(-1) || !render) return;
+    CDC* dc = CDC::FromHandle(item->hDC);
+    CRect row(item->rcItem);
+    bool selected = (item->itemState & ODS_SELECTED) != 0;
+    dc->FillSolidRect(row,GetSysColor(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+    CRect image = row;
+    image.DeflateRect(4,3);
+    image.right = min(image.right,image.left+88);
+    render(*dc,image,int(item->itemID));
+    CString label;
+    label.Format(L"Page %u",item->itemID+1);
+    CRect caption = row;
+    caption.left = image.right+8;
+    dc->SetBkMode(TRANSPARENT);
+    dc->SetTextColor(GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+    dc->DrawText(label,caption,DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (item->itemState & ODS_FOCUS) dc->DrawFocusRect(row);
+}
+
+void LivePrintPreview::Initialize(CWnd* owner, CFont* font, CRect area,
+    std::function<int(CDC&, CRect, int)> renderer)
+{
+    int x = area.left, right = area.right, y = area.top;
+    DWORD control = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+    mode.Create(control | CBS_DROPDOWNLIST,
+        CRect(x,y,right,y+190),owner,1210);
+    for (auto label : {L"Fit to paper margins", L"Reduce to paper margins",
+        L"Custom zoom", L"Tile", L"Booklet", L"None (actual size)"})
+        mode.AddString(label);
+    mode.SetCurSel(0);
+    zoomLabel.Create(L"Zoom (%)",WS_CHILD | WS_VISIBLE,CRect(x,y+31,x+84,y+52),owner);
+    zoom.Create(control | WS_BORDER | ES_NUMBER,CRect(x+90,y+27,right,y+51),owner,1211);
+    zoom.SetLimitText(3);
+    zoom.SetWindowText(L"100");
+    zoom.EnableWindow(FALSE);
+    rotate.Create(L"Auto rotate page on paper",control | BS_AUTOCHECKBOX,
+        CRect(x,y+54,right,y+74),owner,1215);
+    center.Create(L"Auto center page on paper",control | BS_AUTOCHECKBOX,
+        CRect(x,y+76,right,y+96),owner,1216);
+    center.SetCheck(BST_CHECKED);
+    range.Create(control | CBS_DROPDOWNLIST,CRect(x,y+101,right,y+255),owner,1217);
+    for (auto label : { L"All pages", L"Current page", L"Current view", L"Pages",
+                        L"Selected pages (in thumbnails)" }) range.AddString(label);
+    range.SetCurSel(0);
+    pageText.Create(control | ES_AUTOHSCROLL | WS_BORDER,CRect(x,y+129,right,y+151),owner,1218);
+    pageText.EnableWindow(FALSE);
+    rangeHint.Create(L"Use commas and hyphens, e.g. 1,3,5-12",
+        WS_CHILD | WS_VISIBLE,CRect(x,y+154,right,y+176),owner);
+    toggleThumbs.Create(L"Show thumbnails",control | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        CRect(x,y+178,right,y+201),owner,1219);
+    int bottom = area.bottom;
+    prev.Create(L"Previous",control | BS_PUSHBUTTON,CRect(x,bottom-26,x+70,bottom),owner,1212);
+    next.Create(L"Next",control | BS_PUSHBUTTON,CRect(right-60,bottom-26,right,bottom),owner,1213);
+    pageLabel.Create(L"",WS_CHILD | WS_VISIBLE | SS_CENTER,
+        CRect(x+70,bottom-22,right-60,bottom),owner);
+    for (CWnd* w : std::initializer_list<CWnd*>{&mode,&zoomLabel,&zoom,&prev,&next,&pageLabel,&rotate,&center,&range,&pageText,&rangeHint,&toggleThumbs})
+        w->SetFont(font);
+    CRect canvas(x,y+206,right,bottom-32);
+    thumbs.Create(WS_CHILD | WS_BORDER | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY |
+        LBS_EXTENDEDSEL | LBS_OWNERDRAWFIXED | LBS_NODATA | LBS_NOINTEGRALHEIGHT,
+        canvas,owner,1220);
+    thumbs.SetItemHeight(0,70);
+    thumbs.SetFont(font);
+    thumbs.render = renderer;
+    draw = std::move(renderer);
+    Create(L"",WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
+        canvas,owner,1214);
+}
+
+void LivePrintPreview::ReadScale(PrintPaper& opts)
+{
+    opts.scaling = static_cast<PrintScale>(mode.GetCurSel());
+    opts.autoRotate = rotate.GetCheck() == BST_CHECKED;
+    opts.autoCenter = center.GetCheck() == BST_CHECKED;
+    opts.pageChoice = static_cast<PageChoice>(range.GetCurSel());
+    opts.currentSide = index;
+    pageText.GetWindowText(opts.pageText);
+    opts.selectedSides.clear();
+    if (opts.pageChoice == PageChoice::Selected)
     {
-        DEVMODE* dm = (DEVMODE*)GlobalLock(hDM);
-        if (dm)
+        opts.selectedSides.resize(max(0,thumbs.GetSelCount()));
+        if (!opts.selectedSides.empty())
+            thumbs.GetSelItems(int(opts.selectedSides.size()),opts.selectedSides.data());
+    }
+    if (opts.pageChoice == PageChoice::CurrentView && showingThumbs)
+    {
+        opts.pageChoice = PageChoice::Selected;
+        CRect visible;
+        thumbs.GetClientRect(visible);
+        for (int i=thumbs.GetTopIndex();i>=0 && i<thumbs.GetCount();++i)
         {
-            ZeroMemory(dm, sizeof(DEVMODE));
-            dm->dmSize = sizeof(DEVMODE);
-            dm->dmFields = DM_ORIENTATION;
-            dm->dmOrientation = opts.landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
-            GlobalUnlock(hDM);
+            CRect item;
+            thumbs.GetItemRect(i,&item);
+            if (item.top>=visible.bottom) break;
+            opts.selectedSides.push_back(i);
         }
-        pd.m_pd.hDevMode = hDM;
     }
-    if (pd.DoModal() != IDOK)
-    {
-        if (hDM) GlobalFree(hDM);
-        return false;
-    }
+    BOOL valid;
+    UINT percent = GetParent()->GetDlgItemInt(1211,&valid,FALSE);
+    if (valid && percent > 0) opts.zoomPercent = percent;
+}
 
-    HDC hDC = pd.GetPrinterDC();
-    if (!hDC)
+void LivePrintPreview::Refresh(UINT command)
+{
+    if (!GetSafeHwnd()) return;
+    if (command == 1220 && thumbs.GetCaretIndex() >= 0)
     {
-        if (hDM) GlobalFree(hDM);
-        return false;
+        index = thumbs.GetCaretIndex();
+        range.SetCurSel(int(PageChoice::Selected));
     }
-
-    CDC dc;
-    dc.Attach(hDC);
-    int pageW = dc.GetDeviceCaps(HORZRES);
-    int pageH = dc.GetDeviceCaps(VERTRES);
-    int dpiX = dc.GetDeviceCaps(LOGPIXELSX);
-    int dpiY = dc.GetDeviceCaps(LOGPIXELSY);
-    CRect rcPage((int)(opts.mLeft * dpiX), (int)(opts.mTop * dpiY),
-        pageW - (int)(opts.mRight * dpiX), pageH - (int)(opts.mBot * dpiY));
-    if (rcPage.IsRectEmpty()) rcPage = CRect(0, 0, pageW, pageH);
-
-    DOCINFO di = { sizeof(DOCINFO) };
-    di.lpszDocName = L"WinLuach Selected Day Details";
-    dc.StartDoc(&di);
-    for (const auto& g : pages)
+    if (command == 1217 && range.GetCurSel() == int(PageChoice::Selected))
+        toggleThumbs.SetCheck(BST_CHECKED);
+    showingThumbs = toggleThumbs.GetCheck() == BST_CHECKED;
+    ShowWindow(showingThumbs ? SW_HIDE : SW_SHOW);
+    thumbs.ShowWindow(showingThumbs ? SW_SHOW : SW_HIDE);
+    if (showingThumbs) thumbs.SetWindowPos(&CWnd::wndTop,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    pageText.EnableWindow(range.GetCurSel() == int(PageChoice::Pages));
+    if (command == 1212) index = max(0,index-1);
+    if (command == 1213) ++index;
+    zoom.EnableWindow(mode.GetCurSel() == int(PrintScale::Zoom));
+    if (showingThumbs)
     {
-        dc.StartPage();
-        DrawDayPage(&dc, rcPage, g, pFrame, showFooter, zmanimMask);
-        dc.EndPage();
+        CClientDC dc(this);
+        SyncThumbnails(draw(dc,CRect(0,0,0,0),index));
+        if (command == 1212 || command == 1213) thumbs.SetCaretIndex(index,FALSE);
+        thumbs.Invalidate(FALSE);
     }
-    dc.EndDoc();
-    dc.Detach();
-    ::DeleteDC(hDC);
-    if (hDM) GlobalFree(hDM);
-    return true;
+    Invalidate(FALSE);
+}
+
+bool LivePrintPreview::Validate(const PrintPaper& opts)
+{
+    std::vector<int> pages;
+    if (RequestedSides(opts,sideCount,pages)) return true;
+    RangeError(sideCount);
+    if (opts.pageChoice == PageChoice::Pages) pageText.SetFocus();
+    else thumbs.SetFocus();
+    return false;
+}
+
+void LivePrintPreview::DrawItem(LPDRAWITEMSTRUCT item)
+{
+    CDC* dc = CDC::FromHandle(item->hDC);
+    int count = draw(*dc,CRect(item->rcItem),index);
+    SyncThumbnails(count);
+}
+
+void LivePrintPreview::SyncThumbnails(int count)
+{
+    if (count != sideCount)
+    {
+        thumbs.SendMessage(LB_SETCOUNT,count);
+        sideCount = count;
+    }
+    index = max(0,min(index,count-1));
+    CString label;
+    label.Format(L"%d of %d",index+1,count);
+    pageLabel.SetWindowText(label);
+    prev.EnableWindow(index>0);
+    next.EnableWindow(index+1<count);
+}
+
+static void CreatePagePicker(CComboBox& picker, CWnd* owner, UINT id, CFont* font,
+                             const CRect& rect, int count)
+{
+    picker.Create(WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        rect, owner, id);
+    picker.SetFont(font);
+    for (int page = 1; page <= count; ++page)
+    {
+        CString label;
+        label.Format(L"Page %d of %d", page, count);
+        picker.AddString(label);
+    }
+    picker.EnableWindow(count > 1);
 }
 
 class CMultiDayPreviewDlg : public CDialog
@@ -2362,15 +3014,15 @@ protected:
         m_btnNext.Create(L"Next", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
             CRect(96, y, 176, y + bh), this, IDC_MDP_NEXT);
         m_btnNext.SetFont(pF);
-        m_lblPage.Create(L"", WS_CHILD | WS_VISIBLE | SS_CENTER,
-            CRect(190, y + 8, W - 190, y + bh), this, IDC_MDP_LABEL);
-        m_lblPage.SetFont(pF);
+        CreatePagePicker(m_pagePicker, this, IDC_MDP_LABEL, pF,
+            CRect(190, y, W - 190, y + 200), SideCount());
         m_btnPrint.Create(L"Print...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
             CRect(W - 180, y, W - 100, y + bh), this, IDC_MDP_PRINT);
         m_btnPrint.SetFont(pF);
         m_btnClose.Create(L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
             CRect(W - 92, y, W - 12, y + bh), this, IDCANCEL);
         m_btnClose.SetFont(pF);
+        m_pageIndex = max(0,min(m_opts.currentSide,SideCount()-1));
         UpdateButtons();
         return TRUE;
     }
@@ -2383,27 +3035,11 @@ protected:
         CRect previewRc(0, 0, rc.right, rc.bottom - BTN_STRIP);
         dc.FillSolidRect(previewRc, RGB(100, 100, 100));
 
-        float aspect = m_opts.landscape ? (8.5f / 11.0f) : (11.0f / 8.5f);
-        int avW = previewRc.Width() - 20;
-        int avH = previewRc.Height() - 20;
-        int pageW, pageH;
-        if ((float)avH / avW > aspect) { pageW = avW; pageH = (int)(avW * aspect); }
-        else                           { pageH = avH; pageW = (int)(avH / aspect); }
-        int pageX = previewRc.left + (previewRc.Width() - pageW) / 2;
-        int pageY = previewRc.top + (previewRc.Height() - pageH) / 2;
-        CRect rcPage(pageX, pageY, pageX + pageW, pageY + pageH);
-
-        CRect shadow = rcPage; shadow.OffsetRect(5, 5);
-        dc.FillSolidRect(shadow, RGB(50, 50, 50));
-        dc.FillSolidRect(rcPage, RGB(255, 255, 255));
-
-        int marg = max(6, pageW / 25);
-        CRect rcContent = rcPage;
-        rcContent.DeflateRect(marg, marg);
-        if (!m_pages.empty())
-            DrawDayPage(&dc, rcContent, m_pages[m_pageIndex], m_pFrame,
-                m_showFooter, m_zmanimMask);
-
+        PreviewSheet(dc,previewRc,m_opts,(int)m_pages.size(),m_pageIndex,
+            [&](CDC& target,const CRect& rect,int i){
+                DrawDayPage(&target,rect,m_pages[i],m_pFrame,m_showFooter,m_zmanimMask,
+                    m_opts.includePersonalCalendars,m_opts.wrapCalendarEntries);
+            });
         CRect btnRc(0, rc.bottom - BTN_STRIP, rc.right, rc.bottom);
         dc.FillSolidRect(btnRc, ::GetSysColor(COLOR_BTNFACE));
     }
@@ -2418,7 +3054,7 @@ protected:
         int y = cy - bh - margin;
         m_btnPrev.SetWindowPos(nullptr, 10, y, 80, bh, SWP_NOZORDER);
         m_btnNext.SetWindowPos(nullptr, 96, y, 80, bh, SWP_NOZORDER);
-        m_lblPage.SetWindowPos(nullptr, 190, y + 8, max(20, cx - 380), 20, SWP_NOZORDER);
+        m_pagePicker.SetWindowPos(nullptr, 190, y, max(20, cx - 380), 200, SWP_NOZORDER);
         m_btnPrint.SetWindowPos(nullptr, cx - 180, y, 80, bh, SWP_NOZORDER);
         m_btnClose.SetWindowPos(nullptr, cx - 92, y, 80, bh, SWP_NOZORDER);
         Invalidate(FALSE);
@@ -2436,7 +3072,7 @@ protected:
 
     afx_msg void OnNext()
     {
-        if (m_pageIndex + 1 < (int)m_pages.size())
+        if (m_pageIndex + 1 < SideCount())
         {
             ++m_pageIndex;
             UpdateButtons();
@@ -2446,24 +3082,29 @@ protected:
 
     afx_msg void OnPrint()
     {
+        m_opts.currentSide = m_pageIndex;
         PrintDayPages(m_pages, m_pFrame, m_opts, m_showFooter, m_zmanimMask);
     }
 
     DECLARE_MESSAGE_MAP()
 
 private:
+    int SideCount() const { return SheetPlan(MeasureSheet(m_opts),m_opts,(int)m_pages.size()).sides; }
+
     void UpdateButtons()
     {
         if (m_btnPrev.GetSafeHwnd())
             m_btnPrev.EnableWindow(m_pageIndex > 0 ? TRUE : FALSE);
         if (m_btnNext.GetSafeHwnd())
-            m_btnNext.EnableWindow(m_pageIndex + 1 < (int)m_pages.size() ? TRUE : FALSE);
-        if (m_lblPage.GetSafeHwnd())
-        {
-            CString s;
-            s.Format(L"Page %d of %d", m_pageIndex + 1, (int)m_pages.size());
-            m_lblPage.SetWindowText(s);
-        }
+            m_btnNext.EnableWindow(m_pageIndex + 1 < SideCount() ? TRUE : FALSE);
+        if (m_pagePicker.GetSafeHwnd()) m_pagePicker.SetCurSel(m_pageIndex);
+    }
+
+    void OnPickPage()
+    {
+        m_pageIndex = m_pagePicker.GetCurSel();
+        UpdateButtons();
+        Invalidate(FALSE);
     }
 
     enum {
@@ -2480,10 +3121,11 @@ private:
     uint64_t m_zmanimMask = UINT64_MAX;
     int m_pageIndex = 0;
     CButton m_btnPrev, m_btnNext, m_btnPrint, m_btnClose;
-    CStatic m_lblPage;
+    CComboBox m_pagePicker;
 };
 
 BEGIN_MESSAGE_MAP(CMultiDayPreviewDlg, CDialog)
+    ON_CBN_SELCHANGE(CMultiDayPreviewDlg::IDC_MDP_LABEL, &CMultiDayPreviewDlg::OnPickPage)
     ON_WM_PAINT()
     ON_WM_ERASEBKGND()
     ON_WM_SIZE()
@@ -2510,6 +3152,8 @@ public:
         opts.mBot      = theApp.m_settings.dayDetailMarginBot;
         opts.mLeft     = theApp.m_settings.dayDetailMarginLeft;
         opts.mRight    = theApp.m_settings.dayDetailMarginRight;
+        opts.includePersonalCalendars = theApp.m_settings.dayDetailPersonalCalendars;
+        opts.wrapCalendarEntries = theApp.m_settings.printWrapCalendarEntries;
         showFooter     = theApp.m_settings.dayDetailShowFooter;
         dayZmanimMask  = NormalizeDayPrintZmanMask(theApp.m_settings.printDayZmanimMask);
     }
@@ -2519,7 +3163,7 @@ public:
     struct Tmpl { DLGTEMPLATE t; WORD menu, cls; wchar_t title[32]; } b = {};
     b.t.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER;
     b.t.dwExtendedStyle = WS_EX_APPWINDOW;
-    b.t.cx = 470; b.t.cy = 390;
+    b.t.cx = 470; b.t.cy = 430;
         wcscpy_s(b.title, L"Page Setup");
         if (!InitModalIndirect((DLGTEMPLATE*)&b, m_pParentWnd)) return -1;
         return CDialog::DoModal();
@@ -2529,12 +3173,18 @@ protected:
     BOOL OnInitDialog() override
     {
         CDialog::OnInitDialog();
-        SetWindowText(L"Selected Days Page Setup");
+        SetWindowText(m_pages.size() == 1 ? L"Day Page Setup" : L"Selected Days Page Setup");
         HFONT hF = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         CFont* pF = CFont::FromHandle(hF);
         CRect rc; GetClientRect(&rc);
         int W = rc.Width(), H = rc.Height();
 
+        CRect window;
+        GetWindowRect(window);
+        const int previewWidth = 260;
+        SetWindowPos(nullptr,0,0,window.Width()+previewWidth,window.Height(),
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        CenterWindow();
         auto mkStatic = [&](const wchar_t* txt, int x, int y, int w, int h) {
             CStatic* s = new CStatic;
             s->Create(txt, WS_CHILD|WS_VISIBLE|SS_LEFT, CRect(x, y, x+w, y+h), this);
@@ -2554,7 +3204,14 @@ protected:
             e.SetFont(pF);
             e.SetWindowText(s);
         };
-        int y = 10;
+        m_destination.Create(this, pF, W, opts);
+        m_setup.Create(L"Windows page setup...", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
+            CRect(W - 180, 73, W - 12, 99), this, 1200);
+        m_setup.SetFont(pF);
+        m_numbers.Create(L"Show page numbers", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
+            CRect(W - 180, 106, W - 12, 128), this, 1201);
+        m_numbers.SetFont(pF);
+        int y = 72;
         mkStatic(L"Orientation", 8, y, 120, 16); y += 20;
         mkRadio(m_radPortrait,  L"Portrait",   1001, 20,  y, 100, true,  !opts.landscape);
         mkRadio(m_radLandscape, L"Landscape",  1002, 140, y, 120, false,  opts.landscape);
@@ -2570,6 +3227,16 @@ protected:
             CRect(8, y, 160, y+20), this, 1007);
         m_footer.SetFont(pF);
         m_footer.SetCheck(showFooter ? BST_CHECKED : BST_UNCHECKED);
+        m_personalCalendars.Create(L"Include personal calendars",
+            WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
+            CRect(168, y, 370, y+20), this, 1009);
+        m_personalCalendars.SetFont(pF);
+        m_personalCalendars.SetCheck(opts.includePersonalCalendars ? BST_CHECKED : BST_UNCHECKED);
+        y += 28;
+
+        mkStatic(L"Calendar entry text", 8, y+3, 120, 16);
+        CreateCalendarEntryTextCombo(m_entryText, this, pF,
+            CRect(130, y, 300, y+85), 1011, opts.wrapCalendarEntries);
         y += 28;
 
         CButton* group = new CButton;
@@ -2609,11 +3276,49 @@ protected:
         cancel->Create(L"Cancel", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
             CRect(W - 82, H - 34, W - 8, H - 8), this, IDCANCEL);
         cancel->SetFont(pF);
+        m_live.Initialize(this,pF,CRect(W,10,W+previewWidth-12,H-42),
+            [this](CDC& dc, CRect area, int index){
+                ReadControls();
+                return PreviewSheet(dc,area,opts,(int)m_pages.size(),index,
+                    [&](CDC& target,const CRect& rect,int i){
+                        DrawDayPage(&target,rect,m_pages[i],m_pFrame,showFooter,dayZmanimMask,
+                            opts.includePersonalCalendars,opts.wrapCalendarEntries);
+                    });
+            });
         return TRUE;
     }
 
     BOOL OnCommand(WPARAM wParam, LPARAM lParam) override
     {
+        if (HIWORD(wParam)==BN_CLICKED || HIWORD(wParam)==EN_CHANGE || HIWORD(wParam)==CBN_SELCHANGE)
+            m_live.Refresh(LOWORD(wParam));
+        if (LOWORD(wParam)==1221 && HIWORD(wParam)==BN_CLICKED)
+        {
+            m_destination.ApplyDocumentForm(opts,true);
+            m_live.Refresh(0);
+            return TRUE;
+        }
+        if (HIWORD(wParam) == CBN_SELCHANGE && LOWORD(wParam) == 1202)
+        {
+            m_destination.OnPrinter(opts);
+            m_live.Refresh(0);
+            return TRUE;
+        }
+        if (HIWORD(wParam) == CBN_SELCHANGE && LOWORD(wParam) == 1203)
+        {
+            m_destination.OnPaper(opts);
+            m_live.Refresh(0);
+            return TRUE;
+        }
+        if (LOWORD(wParam) == 1200)
+        {
+            ReadControls();
+            EditPageSetup(this, opts, m_radPortrait, m_radLandscape, m_top, m_bot, m_left, m_right);
+            m_destination.Refresh(opts);
+            m_destination.ApplyDocumentForm(opts,false);
+            m_live.Refresh(0);
+            return TRUE;
+        }
         if (LOWORD(wParam) == 1008)
         {
             ReadControls();
@@ -2631,7 +3336,7 @@ protected:
     void OnOK() override
     {
         ReadControls();
-        CDialog::OnOK();
+        if (m_live.Validate(opts)) CDialog::OnOK();
     }
 
     void OnCancel() override
@@ -2643,6 +3348,8 @@ protected:
 private:
     void ReadControls()
     {
+        if (m_live.GetSafeHwnd()) m_live.ReadScale(opts);
+        opts.numberPages = m_numbers.GetCheck() == BST_CHECKED;
         opts.landscape = (m_radLandscape.GetCheck() == BST_CHECKED);
         auto getF = [](CEdit& e, float def) {
             CString s; e.GetWindowText(s);
@@ -2654,6 +3361,8 @@ private:
         opts.mLeft = getF(m_left, 0.5f);
         opts.mRight = getF(m_right, 0.5f);
         showFooter = (m_footer.GetCheck() == BST_CHECKED);
+        opts.includePersonalCalendars = (m_personalCalendars.GetCheck() == BST_CHECKED);
+        opts.wrapCalendarEntries = (m_entryText.GetCurSel() == 1);
         uint64_t mask = 0;
         for (int i = 0; i < (int)m_zmanChecks.size() && i < kDayPrintZmanCount; ++i)
             if (m_zmanChecks[i] && m_zmanChecks[i]->GetSafeHwnd() &&
@@ -2664,7 +3373,11 @@ private:
 
     std::vector<GregorianDate> m_pages;
     CMainFrame* m_pFrame = nullptr;
-    CButton m_radPortrait, m_radLandscape, m_footer;
+    CButton m_radPortrait, m_radLandscape, m_footer, m_personalCalendars;
+    PrintDestinationControls m_destination;
+    LivePrintPreview m_live;
+    CButton m_setup, m_numbers;
+    CComboBox m_entryText;
     CEdit m_top, m_bot, m_left, m_right;
     std::vector<CButton*> m_zmanChecks;
 };
@@ -2688,6 +3401,8 @@ bool DoPrintDays(const std::vector<GregorianDate>& dates, CMainFrame* pFrame)
     theApp.m_settings.printDayZmanimMask   = NormalizeDayPrintZmanMask(setup.dayZmanimMask);
     theApp.m_settings.dayDetailLandscape   = setup.opts.landscape;
     theApp.m_settings.dayDetailShowFooter  = setup.showFooter;
+    theApp.m_settings.dayDetailPersonalCalendars = setup.opts.includePersonalCalendars;
+    theApp.m_settings.printWrapCalendarEntries = setup.opts.wrapCalendarEntries;
     theApp.m_settings.dayDetailMarginTop   = setup.opts.mTop;
     theApp.m_settings.dayDetailMarginBot   = setup.opts.mBot;
     theApp.m_settings.dayDetailMarginLeft  = setup.opts.mLeft;
@@ -2721,8 +3436,8 @@ INT_PTR CSimplePageSetupDlg::DoModal()
     struct Tmpl { DLGTEMPLATE t; WORD menu, cls; wchar_t title[32]; } b = {};
     b.t.style = WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|DS_CENTER;
     b.t.dwExtendedStyle = WS_EX_APPWINDOW;
-    b.t.cx = m_pDayZmanimMask ? 470 : 310;
-    b.t.cy = m_pDayZmanimMask ? 390 : 220;
+    b.t.cx = 310;
+    b.t.cy = 220;
     wcscpy_s(b.title, L"Page Setup");
     if (!InitModalIndirect((DLGTEMPLATE*)&b, m_pParentWnd)) return -1;
     return CDialog::DoModal();
@@ -2780,7 +3495,7 @@ BOOL CSimplePageSetupDlg::OnInitDialog()
     m_chkFooter.Create(L"Show footer", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
         CRect(8, y, 200, y+18), this, IDC_SPS_CHK_FOOTER);
     m_chkFooter.SetFont(pF);
-    m_chkFooter.SetCheck(m_initialShowFooter ? BST_CHECKED : BST_UNCHECKED);
+    m_chkFooter.SetCheck(BST_CHECKED);
     y += 26;
 
     // 12/24-hr checkbox (only when caller passes a shared_ptr)
@@ -2791,36 +3506,6 @@ BOOL CSimplePageSetupDlg::OnInitDialog()
         m_chk24hr.SetFont(pF);
         m_chk24hr.SetCheck(*m_pUse24hr ? BST_CHECKED : BST_UNCHECKED);
         y += 26;
-    }
-
-    if (m_pDayZmanimMask)
-    {
-        CButton* group = new CButton;
-        group->Create(L"Zmanim to include",
-            WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-            CRect(8, y, W - 8, y + 222), this, IDC_SPS_DAY_ZMAN_FIRST + 100);
-        group->SetFont(pF);
-        y += 22;
-
-        uint64_t mask = NormalizeDayPrintZmanMask(*m_pDayZmanimMask);
-        m_dayZmanChecks.clear();
-        m_dayZmanChecks.reserve(kDayPrintZmanCount);
-        for (int i = 0; i < kDayPrintZmanCount; ++i)
-        {
-            int col = i / 12;
-            int row = i % 12;
-            int cx0 = 18 + col * 148;
-            int cy0 = y + row * 16;
-            CButton* chk = new CButton;
-            chk->Create(kDayPrintZmanLabels[i],
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                CRect(cx0, cy0, cx0 + 144, cy0 + 16), this,
-                IDC_SPS_DAY_ZMAN_FIRST + i);
-            chk->SetFont(pF);
-            chk->SetCheck((mask & (1ull << i)) ? BST_CHECKED : BST_UNCHECKED);
-            m_dayZmanChecks.push_back(chk);
-        }
-        y += 198;
     }
 
     int btnY = H - 36;
@@ -2858,16 +3543,6 @@ void CSimplePageSetupDlg::ReadControls()
     m_opts.mRight = getF(m_editRight, 0.0f);
     if (m_pUse24hr && m_chk24hr.GetSafeHwnd())
         *m_pUse24hr = (m_chk24hr.GetCheck() == BST_CHECKED);
-    if (m_pDayZmanimMask)
-    {
-        uint64_t mask = 0;
-        for (int i = 0; i < (int)m_dayZmanChecks.size() && i < kDayPrintZmanCount; ++i)
-            if (m_dayZmanChecks[i] && m_dayZmanChecks[i]->GetSafeHwnd() &&
-                m_dayZmanChecks[i]->GetCheck() == BST_CHECKED)
-                mask |= (1ull << i);
-        *m_pDayZmanimMask = NormalizeDayPrintZmanMask(mask);
-    }
-    m_finalShowFooter = (!m_chkFooter.GetSafeHwnd() || m_chkFooter.GetCheck() == BST_CHECKED);
 }
 
 void CSimplePageSetupDlg::OnPreview()
@@ -3008,6 +3683,10 @@ void CSimplePreviewDlg::OnSize(UINT nType, int cx, int cy)
 // =============================================================================
 
 BEGIN_MESSAGE_MAP(CCalPrintDlg, CDialog)
+    ON_LBN_SELCHANGE(1204, &CCalPrintDlg::OnTab)
+    ON_CBN_SELCHANGE(1202, &CCalPrintDlg::OnPrinter)
+    ON_CBN_SELCHANGE(1203, &CCalPrintDlg::OnPaper)
+    ON_BN_CLICKED(1200, &CCalPrintDlg::OnPageSetup)
     ON_BN_CLICKED(CCalPrintDlg::IDC_PD_BTN_PREVIEW, &CCalPrintDlg::OnBnPreview)
 END_MESSAGE_MAP()
 
@@ -3015,8 +3694,9 @@ END_MESSAGE_MAP()
 // CCalPrintDlg — Construction
 // =============================================================================
 
-CCalPrintDlg::CCalPrintDlg(CMainFrame* pFrame, CWnd* pParent)
-    : CDialog(), m_pFrame(pFrame)
+CCalPrintDlg::CCalPrintDlg(CMainFrame* pFrame, CWnd* pParent,
+                           std::optional<CalPrintOptions::Range> initialRange)
+    : CDialog(), m_pFrame(pFrame), m_initialRange(initialRange)
 {
     m_pParentWnd = pParent;
 }
@@ -3055,7 +3735,10 @@ BOOL CCalPrintDlg::OnInitDialog()
     {
         const auto& ps = theApp.m_settings;
         m_opts.landscape     = ps.printLandscape;
-        m_opts.range         = (CalPrintOptions::Range)ps.printRange;
+        m_opts.range         = m_initialRange.value_or(static_cast<CalPrintOptions::Range>(ps.printRange));
+        m_opts.includePersonalCalendars = ps.printPersonalCalendars;
+        m_opts.calendarShare = ps.printCalendarShare;
+        m_opts.wrapCalendarEntries = ps.printWrapCalendarEntries;
         m_opts.mTop          = ps.printMarginTop;
         m_opts.mBot          = ps.printMarginBot;
         m_opts.mLeft         = ps.printMarginLeft;
@@ -3065,7 +3748,7 @@ BOOL CCalPrintDlg::OnInitDialog()
         m_opts.showFooter     = ps.printShowFooter;
         m_opts.use24hr        = ps.use24Hour;
         m_opts.twoColumns     = ps.printTwoColumns;
-        m_opts.hebrewPrint    = ps.printHebrewMode;
+        m_opts.hebrewPrint    = m_initialRange && m_pFrame ? m_pFrame->m_hebrewMonthView : ps.printHebrewMode;
         m_opts.rtlPrint       = ps.printRtlMode;
         m_opts.useHebrewNumerals = ps.printHebrewNumerals;
     }
@@ -3101,7 +3784,32 @@ BOOL CCalPrintDlg::OnInitDialog()
         e.SetWindowText(val);
     };
 
-    int y = 10;
+    constexpr int navigationWidth = 120;
+    const int dialogWidth = W + navigationWidth;
+    m_destination.Create(this, pF, dialogWidth, m_opts);
+    m_tabs.Create(WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER |
+        LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, CRect(10, 74, navigationWidth, 160), this, 1204);
+    m_tabs.SetFont(pF);
+    for (const wchar_t* section : { L"Calendar", L"Page layout", L"Zmanim" })
+        m_tabs.AddString(section);
+    m_tabs.SetCurSel(0);
+    // Record each section's sibling controls as they are created.
+    HWND last = ::GetWindow(m_hWnd, GW_CHILD);
+    while (::GetWindow(last, GW_HWNDNEXT)) last = ::GetWindow(last, GW_HWNDNEXT);
+    auto finishSection = [&](int section) {
+        while (HWND next = ::GetWindow(last, GW_HWNDNEXT))
+        {
+            RECT rect;
+            ::GetWindowRect(next, &rect);
+            ::MapWindowPoints(nullptr, m_hWnd, reinterpret_cast<POINT*>(&rect), 2);
+            ::SetWindowPos(next, nullptr, rect.left + navigationWidth, rect.top,
+                0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            m_sections[section].push_back(next);
+            last = next;
+        }
+    };
+    const int contentTop = 76;
+    int y = contentTop;
 
     // ── Print Range ──────────────────────────────────────────────────────────
     mkStatic(L"Print Range", 8, y, 200, 16); y += 20;
@@ -3132,7 +3840,9 @@ BOOL CCalPrintDlg::OnInitDialog()
         sYear  = L"Full year";
     }
 
-    mkRadio(m_radMonth, sMonth, IDC_PD_RAD_MONTH, 20, y, W - 30, true,
+    mkRadio(m_radWeek, L"Selected week (Sunday to Shabbos)", IDC_PD_RAD_WEEK,
+            20, y, W - 30, true, m_opts.range == CalPrintOptions::RANGE_WEEK); y += 22;
+    mkRadio(m_radMonth, sMonth, IDC_PD_RAD_MONTH, 20, y, W - 30, false,
             m_opts.range == CalPrintOptions::RANGE_MONTH);  y += 22;
     mkRadio(m_radYear,  sYear,  IDC_PD_RAD_YEAR,  20, y, W - 30, false,
             m_opts.range == CalPrintOptions::RANGE_YEAR);   y += 22;
@@ -3172,6 +3882,20 @@ BOOL CCalPrintDlg::OnInitDialog()
     y += 24;
 
     // ── Orientation ──────────────────────────────────────────────────────────
+    m_chkPersonalCalendars.Create(L"Include personal calendars",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        CRect(20, y, W - 10, y + 18), this, IDC_PD_CHK_PERSONAL);
+    m_chkPersonalCalendars.SetFont(pF);
+    m_chkPersonalCalendars.SetCheck(m_opts.includePersonalCalendars ? BST_CHECKED : BST_UNCHECKED);
+    y += 24;
+
+    mkStatic(L"Calendar entry text", 20, y+3, 145, 16);
+    CreateCalendarEntryTextCombo(m_comboCalendarEntryText, this, pF,
+        CRect(170, y, W-20, y+85), IDC_PD_ENTRY_TEXT, m_opts.wrapCalendarEntries);
+    y += 28;
+    int calendarBottom = y;
+    finishSection(0);
+    y = contentTop;
     mkStatic(L"Orientation", 8, y, 200, 16); y += 20;
     mkRadio(m_radPortrait,  L"Portrait",  IDC_PD_RAD_PORT, 20,  y, 100, true,  !m_opts.landscape);
     mkRadio(m_radLandscape, L"Landscape", IDC_PD_RAD_LAND, 140, y, 120, false,  m_opts.landscape);
@@ -3194,13 +3918,46 @@ BOOL CCalPrintDlg::OnInitDialog()
     y += 30;
 
     // ── Include weekly zmanim ────────────────────────────────────────────────
+    m_chkShowFooter.Create(L"Show footer",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        CRect(20, y, 130, y + 18), this, IDC_PD_CHK_FOOTER);
+    m_chkShowFooter.SetFont(pF);
+    m_chkShowFooter.SetCheck(m_opts.showFooter ? BST_CHECKED : BST_UNCHECKED);
+    y += 26;
+    m_setup.Create(L"Windows page setup...", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
+        CRect(12, y, 162, y+24), this, 1200);
+    m_setup.SetFont(pF);
+    m_numbers.Create(L"Show page numbers", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
+        CRect(180, y, 345, y+24), this, 1201);
+    m_numbers.SetFont(pF);
+    y += 28;
+    int layoutBottom = y;
+    finishSection(1);
+    y = contentTop;
     m_chkZmanim.Create(
-        L"Include weekly zmanim table  (shows Friday zmanim for each week of the month)",
+        L"Include zmanim table",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | WS_GROUP,
         CRect(20, y, W - 10, y + 18), this, IDC_PD_CHK_ZMANIM);
     m_chkZmanim.SetFont(pF);
     m_chkZmanim.SetCheck(m_opts.includeZmanim ? BST_CHECKED : BST_UNCHECKED);
     y += 24;
+
+    mkStatic(L"Calendar / zmanim split", 20, y+3, 145, 16);
+    m_comboCalendarShare.Create(WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+        CRect(170, y, W-20, y+115), this, IDC_PD_CALENDAR_SHARE);
+    m_comboCalendarShare.SetFont(pF);
+    for (int share : {70, 56, 50, 40})
+    {
+        CString label;
+        label.Format(L"%d%% calendar / %d%% zmanim", share, 100 - share);
+        int index = m_comboCalendarShare.AddString(label);
+        m_comboCalendarShare.SetItemData(index, share);
+        if (share == m_opts.calendarShare)
+            m_comboCalendarShare.SetCurSel(index);
+    }
+    if (m_comboCalendarShare.GetCurSel() == CB_ERR)
+        m_comboCalendarShare.SetCurSel(1);
+    y += 28;
 
     m_chk24hr.Create(L"Use 24-hour time for printed zmanim",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
@@ -3237,17 +3994,15 @@ BOOL CCalPrintDlg::OnInitDialog()
     y += 3 * 21 + 8;
 
     // ── Show footer checkbox ─────────────────────────────────────────────────
-    m_chkShowFooter.Create(L"Show footer",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        CRect(20, y, 130, y + 18), this, IDC_PD_CHK_FOOTER);
-    m_chkShowFooter.SetFont(pF);
-    m_chkShowFooter.SetCheck(m_opts.showFooter ? BST_CHECKED : BST_UNCHECKED);
-    y += 24;
+
 
     // ── Buttons ──────────────────────────────────────────────────────────────
     // v0.8.82 — Place buttons right after the last control (y+8) and then
     // resize the dialog window to fit, eliminating excess empty space.
+    finishSection(2);
+    y = max(y, max(calendarBottom, layoutBottom));
     int btnY = y + 8;
+    m_tabs.MoveWindow(10, 74, navigationWidth - 10, btnY - 82);
     m_btnPreview.Create(L"Preview",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | WS_GROUP,
         CRect(10, btnY, 90, btnY + 26), this, IDC_PD_BTN_PREVIEW);
@@ -3256,13 +4011,13 @@ BOOL CCalPrintDlg::OnInitDialog()
     CButton* pPrint = new CButton;
     pPrint->Create(L"Print...",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        CRect(W - 170, btnY, W - 90, btnY + 26), this, IDOK);
+        CRect(dialogWidth - 170, btnY, dialogWidth - 90, btnY + 26), this, IDOK);
     pPrint->SetFont(pF);
 
     CButton* pCancel = new CButton;
     pCancel->Create(L"Cancel",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        CRect(W - 82, btnY, W - 8, btnY + 26), this, IDCANCEL);
+        CRect(dialogWidth - 82, btnY, dialogWidth - 8, btnY + 26), this, IDCANCEL);
     pCancel->SetFont(pF);
 
     // Shrink the dialog to tightly fit the content
@@ -3273,11 +4028,24 @@ BOOL CCalPrintDlg::OnInitDialog()
         int ncW = (rcWnd.right - rcWnd.left) - rcCli.right;
         int ncH = (rcWnd.bottom - rcWnd.top) - rcCli.bottom;
         int newH = btnY + 26 + 10 + ncH;  // 10px bottom padding
-        int newW = (rcWnd.right - rcWnd.left);
+        int newW = rcWnd.right - rcWnd.left + navigationWidth + 260;
         SetWindowPos(nullptr, 0, 0, newW, newH,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
+    m_live.Initialize(this,pF,CRect(dialogWidth,8,dialogWidth+248,btnY+26),
+        [this](CDC& dc, CRect area, int index){
+            ReadControls();
+            auto pages = BuildPageList(m_opts,
+                m_opts.hebrewPrint ? m_pFrame->m_viewHebrewYear : m_pFrame->m_viewYear,
+                m_opts.hebrewPrint ? m_pFrame->m_viewHebrewMonth : m_pFrame->m_viewMonth);
+            return PreviewSheet(dc,area,m_opts,CalendarPrintSheetCount(m_opts,pages),index,
+                [&](CDC& target,const CRect& rect,int i){
+                    DrawCalendarPrintSheet(&target,rect,pages,i,m_pFrame,m_opts);
+                });
+        });
+    OnTab();
+    CenterWindow();
     return TRUE;
 }
 
@@ -3285,15 +4053,55 @@ BOOL CCalPrintDlg::OnInitDialog()
 // CCalPrintDlg — ReadControls
 // =============================================================================
 
+BOOL CCalPrintDlg::OnCommand(WPARAM wParam, LPARAM lParam)
+{
+    if (LOWORD(wParam)==1221 && HIWORD(wParam)==BN_CLICKED)
+    {
+        m_destination.ApplyDocumentForm(m_opts,true);
+        m_live.Refresh(0);
+        return TRUE;
+    }
+    if (HIWORD(wParam)==BN_CLICKED || HIWORD(wParam)==EN_CHANGE || HIWORD(wParam)==CBN_SELCHANGE)
+        m_live.Refresh(LOWORD(wParam));
+    return CDialog::OnCommand(wParam,lParam);
+}
+
+void CCalPrintDlg::OnTab()
+{
+    int current = m_tabs.GetCurSel();
+    for (int section = 0; section < 3; ++section)
+        for (HWND control : m_sections[section])
+            ::ShowWindow(control, section == current ? SW_SHOW : SW_HIDE);
+}
+
+void CCalPrintDlg::OnPrinter() { m_destination.OnPrinter(m_opts); m_live.Refresh(0); }
+void CCalPrintDlg::OnPaper() { m_destination.OnPaper(m_opts); m_live.Refresh(0); }
+
+void CCalPrintDlg::OnPageSetup()
+{
+    ReadControls();
+    EditPageSetup(this, m_opts, m_radPortrait, m_radLandscape,
+        m_editTop, m_editBot, m_editLeft, m_editRight);
+    m_destination.Refresh(m_opts);
+    m_destination.ApplyDocumentForm(m_opts,false);
+    m_live.Refresh(0);
+}
+
 void CCalPrintDlg::ReadControls()
 {
-    if (m_radMonth.GetCheck()) m_opts.range = CalPrintOptions::RANGE_MONTH;
+    if (m_live.GetSafeHwnd()) m_live.ReadScale(m_opts);
+    m_opts.numberPages = m_numbers.GetCheck() == BST_CHECKED;
+    if (m_radWeek.GetCheck()) m_opts.range = CalPrintOptions::RANGE_WEEK;
+    else if (m_radMonth.GetCheck()) m_opts.range = CalPrintOptions::RANGE_MONTH;
     else if (m_radYear.GetCheck()) m_opts.range = CalPrintOptions::RANGE_YEAR;
     else m_opts.range = CalPrintOptions::RANGE_12;
 
     m_opts.hebrewPrint   = (m_radHebrew.GetCheck() == BST_CHECKED);
     m_opts.landscape     = (m_radLandscape.GetCheck() == BST_CHECKED);
     m_opts.includeZmanim = (m_chkZmanim.GetCheck()    == BST_CHECKED);
+    int splitIndex = m_comboCalendarShare.GetCurSel();
+    if (splitIndex != CB_ERR)
+        m_opts.calendarShare = static_cast<int>(m_comboCalendarShare.GetItemData(splitIndex));
 
     m_opts.zmanimColumns = 0;
     for (int i = 0; i < 15; i++)
@@ -3301,6 +4109,8 @@ void CCalPrintDlg::ReadControls()
             m_opts.zmanimColumns |= (1u << i);
 
     m_opts.showFooter = (m_chkShowFooter.GetCheck() == BST_CHECKED);
+    m_opts.includePersonalCalendars = (m_chkPersonalCalendars.GetCheck() == BST_CHECKED);
+    m_opts.wrapCalendarEntries = (m_comboCalendarEntryText.GetCurSel() == 1);
     m_opts.use24hr    = (m_chk24hr.GetCheck() == BST_CHECKED);
     m_opts.twoColumns = (m_chkTwoColumns.GetCheck() == BST_CHECKED);
     m_opts.rtlPrint   = (m_chkRtl.GetCheck() == BST_CHECKED);
@@ -3326,6 +4136,9 @@ static void SavePrintOptsToSettings(const CalPrintOptions& opts)
     auto& ps = theApp.m_settings;
     ps.printLandscape    = opts.landscape;
     ps.printRange        = (int)opts.range;
+    ps.printPersonalCalendars = opts.includePersonalCalendars;
+    ps.printCalendarShare = opts.calendarShare;
+    ps.printWrapCalendarEntries = opts.wrapCalendarEntries;
     ps.printMarginTop    = opts.mTop;
     ps.printMarginBot    = opts.mBot;
     ps.printMarginLeft   = opts.mLeft;
@@ -3344,6 +4157,7 @@ static void SavePrintOptsToSettings(const CalPrintOptions& opts)
 void CCalPrintDlg::OnOK()
 {
     ReadControls();
+    if (!m_live.Validate(m_opts)) return;
     SavePrintOptsToSettings(m_opts);
     CDialog::OnOK();
 }
@@ -3375,6 +4189,7 @@ void CCalPrintDlg::OnBnPreview()
 // =============================================================================
 
 BEGIN_MESSAGE_MAP(CCalPreviewDlg, CDialog)
+    ON_CBN_SELCHANGE(CCalPreviewDlg::IDC_PRV_LBL, &CCalPreviewDlg::OnPickPage)
     ON_WM_PAINT()
     ON_WM_ERASEBKGND()
     ON_WM_SIZE()
@@ -3445,10 +4260,8 @@ BOOL CCalPreviewDlg::OnInitDialog()
         CRect(0, 0, 80, 28), this, IDC_PRV_NEXT);
     m_btnNext.SetFont(pF);
 
-    m_lblPage.Create(L"",
-        WS_CHILD | WS_VISIBLE | SS_CENTER,
-        CRect(0, 0, 120, 28), this, IDC_PRV_LBL);
-    m_lblPage.SetFont(pF);
+    CreatePagePicker(m_pagePicker, this, IDC_PRV_LBL, pF,
+        CRect(0, 0, 120, 200), SheetPlan(MeasureSheet(m_opts),m_opts,CalendarPrintSheetCount(m_opts,m_pages)).sides);
 
     m_btnPrint.Create(L"Print...",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
@@ -3461,6 +4274,7 @@ BOOL CCalPreviewDlg::OnInitDialog()
         CRect(0, 0, 80, 28), this, IDCANCEL);
     pClose->SetFont(pF);
 
+    m_curPage = max(0,min(m_opts.currentSide,m_pagePicker.GetCount()-1));
     UpdateNavButtons();
     UpdatePageLabel();
 
@@ -3484,7 +4298,7 @@ void CCalPreviewDlg::LayoutButtons()
 
     // Centre the navigation group
     m_btnPrev .MoveWindow(10,         bY, 80, bH);
-    m_lblPage .MoveWindow(100,        bY, 120, bH);
+    m_pagePicker.MoveWindow(100, bY, 120, 200);
     m_btnNext .MoveWindow(230,        bY, 80, bH);
     m_btnPrint.MoveWindow(W - 180,    bY, 80, bH);
 
@@ -3511,7 +4325,7 @@ void CCalPreviewDlg::OnSize(UINT nType, int cx, int cy)
 void CCalPreviewDlg::UpdateNavButtons()
 {
     bool hasPrev = (m_curPage > 0);
-    bool hasNext = (m_curPage < CalendarPrintSheetCount(m_opts, m_pages) - 1);
+    bool hasNext = (m_curPage < SheetPlan(MeasureSheet(m_opts),m_opts,CalendarPrintSheetCount(m_opts,m_pages)).sides - 1);
     if (m_btnPrev.GetSafeHwnd())
     {
         m_btnPrev.EnableWindow(hasPrev);
@@ -3521,10 +4335,14 @@ void CCalPreviewDlg::UpdateNavButtons()
 
 void CCalPreviewDlg::UpdatePageLabel()
 {
-    if (!m_lblPage.GetSafeHwnd()) return;
-    CString s;
-    s.Format(L"Page %d of %d", m_curPage + 1, CalendarPrintSheetCount(m_opts, m_pages));
-    m_lblPage.SetWindowText(s);
+    if (m_pagePicker.GetSafeHwnd()) m_pagePicker.SetCurSel(m_curPage);
+}
+
+void CCalPreviewDlg::OnPickPage()
+{
+    m_curPage = m_pagePicker.GetCurSel();
+    UpdateNavButtons();
+    Invalidate(FALSE);
 }
 
 void CCalPreviewDlg::OnPrevPage()
@@ -3540,7 +4358,7 @@ void CCalPreviewDlg::OnPrevPage()
 
 void CCalPreviewDlg::OnNextPage()
 {
-    if (m_curPage < CalendarPrintSheetCount(m_opts, m_pages) - 1)
+    if (m_curPage < SheetPlan(MeasureSheet(m_opts),m_opts,CalendarPrintSheetCount(m_opts,m_pages)).sides - 1)
     {
         m_curPage++;
         UpdateNavButtons();
@@ -3551,6 +4369,7 @@ void CCalPreviewDlg::OnNextPage()
 
 void CCalPreviewDlg::OnPrint()
 {
+    m_opts.currentSide = m_curPage;
     DoPrint(m_opts, m_pFrame);
 }
 
@@ -3593,50 +4412,10 @@ void CCalPreviewDlg::OnPaint()
         return;
     }
 
-    // Paper aspect ratio
-    float paperW = m_opts.landscape ? 11.0f : 8.5f;
-    float paperH = m_opts.landscape ?  8.5f : 11.0f;
-    float aspect  = paperW / paperH;
-
-    int pvW = rcPv.Width(), pvH = rcPv.Height();
-    int pageW, pageH;
-    if ((float)pvW / pvH > aspect)
-    {
-        pageH = pvH;
-        pageW = (int)(pageH * aspect);
-    }
-    else
-    {
-        pageW = pvW;
-        pageH = (int)(pageW / aspect);
-    }
-
-    int pageX = rcPv.left  + (pvW - pageW) / 2;
-    int pageY = rcPv.top   + (pvH - pageH) / 2;
-
-    // Page shadow
-    memDC.FillSolidRect(
-        CRect(pageX + 4, pageY + 4, pageX + pageW + 4, pageY + pageH + 4),
-        RGB(60, 60, 60));
-
-    // White page
-    memDC.FillSolidRect(
-        CRect(pageX, pageY, pageX + pageW, pageY + pageH),
-        RGB(255, 255, 255));
-
-    // Content rect (apply margins scaled to page pixels)
-    float scaleX = (float)pageW / paperW;
-    float scaleY = (float)pageH / paperH;
-    int mL = (int)(m_opts.mLeft  * scaleX);
-    int mR = (int)(m_opts.mRight * scaleX);
-    int mT = (int)(m_opts.mTop   * scaleY);
-    int mB = (int)(m_opts.mBot   * scaleY);
-
-    CRect rcContent(pageX + mL, pageY + mT,
-                    pageX + pageW - mR, pageY + pageH - mB);
-
-    // Draw calendar
-    DrawCalendarPrintSheet(&memDC, rcContent, m_pages, m_curPage, m_pFrame, m_opts);
+    PreviewSheet(memDC,rcPv,m_opts,CalendarPrintSheetCount(m_opts,m_pages),m_curPage,
+        [&](CDC& target,const CRect& rect,int i){
+            DrawCalendarPrintSheet(&target,rect,m_pages,i,m_pFrame,m_opts);
+        });
 
     // Toolbar background
     CRect rcTool(0, H - toolH, W, H);

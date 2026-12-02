@@ -25,6 +25,7 @@
 
 #include "pch.h"
 #include "HebrewDate.h"
+#include <cmath>
 #include <ctime>
 
 // =============================================================================
@@ -64,8 +65,8 @@ long GregorianToJDN(const GregorianDate& g)
 
     if (m <= 2) { y -= 1; m += 12; }
 
-    long A = (long)(y / 100);
-    long B = 2 - A + (long)(A / 4);
+    long A = static_cast<long>(std::floor(y / 100.0));
+    long B = 2 - A + static_cast<long>(std::floor(A / 4.0));
 
     return (long)(365.25 * (y + 4716))
         + (long)(30.6001 * (m + 1))
@@ -76,8 +77,8 @@ long GregorianToJDN(const GregorianDate& g)
 GregorianDate JDNToGregorian(long jdn)
 {
     long Z = jdn;
-    long A = (long)((Z - 1867216.25) / 36524.25);
-    A = Z + 1 + A - (long)(A / 4);
+    long A = static_cast<long>(std::floor((Z - 1867216.25) / 36524.25));
+    A = Z + 1 + A - static_cast<long>(std::floor(A / 4.0));
     long B = A + 1524;
     long C = (long)((B - 122.1) / 365.25);
     long D = (long)(365.25 * C);

@@ -214,7 +214,10 @@ struct AppSettings
 
     // --- Print options (persisted across sessions) ---
     bool         printLandscape    = true;
-    int          printRange        = 0;     // 0=month, 1=year, 2=next12
+    int          printRange        = 0;     // 0=month, 1=year, 2=next12, 3=week
+    bool         printPersonalCalendars = true;
+    int          printCalendarShare = 56;
+    bool         printWrapCalendarEntries = false;
     float        printMarginTop    = 0.5f;
     float        printMarginBot    = 0.5f;
     float        printMarginLeft   = 0.5f;
@@ -384,6 +387,7 @@ struct AppSettings
     // --- Day-detail print options (persisted separately from monthly print) ---
     bool         dayDetailLandscape   = false;
     bool         dayDetailShowFooter  = true;
+    bool         dayDetailPersonalCalendars = true;
     float        dayDetailMarginTop   = 0.5f;
     float        dayDetailMarginBot   = 0.5f;
     float        dayDetailMarginLeft  = 0.5f;
