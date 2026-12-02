@@ -3244,10 +3244,10 @@ protected:
             e.SetFont(pF);
             e.SetWindowText(sv);
         };
-        makeLabel(m_lblTop,   L"Top margin (in):",    py); makeEdit(m_editTop,   0.50f, py+16); py += 40;
-        makeLabel(m_lblBot,   L"Bottom margin (in):", py); makeEdit(m_editBot,   0.50f, py+16); py += 40;
-        makeLabel(m_lblLeft,  L"Left margin (in):",   py); makeEdit(m_editLeft,  0.50f, py+16); py += 40;
-        makeLabel(m_lblRight, L"Right margin (in):",  py); makeEdit(m_editRight, 0.50f, py+16);
+        makeLabel(m_lblTop,   L"Top margin (in):",    py); makeEdit(m_editTop,   theApp.m_settings.printMarginTop, py+16); py += 40;
+        makeLabel(m_lblBot,   L"Bottom margin (in):", py); makeEdit(m_editBot,   theApp.m_settings.printMarginBot, py+16); py += 40;
+        makeLabel(m_lblLeft,  L"Left margin (in):",   py); makeEdit(m_editLeft,  theApp.m_settings.printMarginLeft, py+16); py += 40;
+        makeLabel(m_lblRight, L"Right margin (in):",  py); makeEdit(m_editRight, theApp.m_settings.printMarginRight, py+16);
         py += 40;
         m_chkFooter.Create(L"Show footer",
             WS_CHILD|WS_TABSTOP|BS_AUTOCHECKBOX,
@@ -3325,16 +3325,17 @@ protected:
     }
 
     afx_msg void OnPrint() {
+        SimplePageOpts opts = ReadPageOpts();
         theApp.m_settings.printZmanimColMask = ReadColMask();
         SaveSettings(theApp.m_settings);
         bool sf = !m_chkFooter.GetSafeHwnd() || m_chkFooter.GetCheck() == BST_CHECKED;
-        SimplePrint(L"WinLuach Zmanim", ReadPageOpts(), MakeRender(), sf);
+        SimplePrint(L"WinLuach Zmanim", opts, MakeRender(), sf);
     }
 
     afx_msg void OnPreview() {
         SimplePageOpts opts = ReadPageOpts();
         bool sf = !m_chkFooter.GetSafeHwnd() || m_chkFooter.GetCheck() == BST_CHECKED;
-        CSimplePreviewDlg prev(MakeRender(), L"WinLuach Zmanim", !opts.landscape, sf, this);
+        CSimplePreviewDlg prev(MakeRender(), L"WinLuach Zmanim", opts, sf, this);
         prev.DoModal();
     }
 
@@ -3391,6 +3392,10 @@ private:
         opts.mBot   = getF(m_editBot);
         opts.mLeft  = getF(m_editLeft);
         opts.mRight = getF(m_editRight);
+        theApp.m_settings.printMarginTop = opts.mTop;
+        theApp.m_settings.printMarginBot = opts.mBot;
+        theApp.m_settings.printMarginLeft = opts.mLeft;
+        theApp.m_settings.printMarginRight = opts.mRight;
         return opts;
     }
 

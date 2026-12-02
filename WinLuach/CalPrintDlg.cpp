@@ -812,7 +812,7 @@ std::vector<std::pair<int, int>> BuildPageList(
 static bool UseTwoColumnCalendarPrint(const CalPrintOptions& opts,
                                       const std::vector<std::pair<int, int>>& months)
 {
-    return months.size() > 1 && (opts.twoColumns || months.size() > 1);
+    return months.size() > 1 && opts.twoColumns;
 }
 
 static int CalendarPrintSheetCount(const CalPrintOptions& opts,
@@ -1104,7 +1104,9 @@ static void EditPageSetup(CWnd* owner, Options& opts, CButton& portrait, CButton
 {
     PAGESETUPDLGW setup = { sizeof(setup) };
     setup.hwndOwner = owner->GetSafeHwnd();
-    setup.Flags = PSD_INTHOUSANDTHSOFINCHES | PSD_MARGINS;
+    // Store requested margins independently of the device limits applied by PrintableContent.
+    setup.Flags = PSD_INTHOUSANDTHSOFINCHES | PSD_MARGINS | PSD_MINMARGINS;
+    setup.rtMinMargin = {};
     setup.rtMargin = { LONG(opts.mLeft * 1000), LONG(opts.mTop * 1000),
                        LONG(opts.mRight * 1000), LONG(opts.mBot * 1000) };
     LoadPrinter(opts, setup.hDevMode, setup.hDevNames);
@@ -2664,7 +2666,7 @@ bool DoPrintEventsList(CMainFrame* pFrame)
             PageRenderFn fn = [ev2,yr,tp,sf,cm,sc](CDC* dc, const CRect& rc, bool /*ignored*/) {
                 DrawEventsListPage(dc, rc, ev2, yr, 0, tp, sf, cm, sc);
             };
-            CSimplePreviewDlg prev(fn, L"WinLuach Events", !opts.landscape, sf, m_pParentWnd);
+            CSimplePreviewDlg prev(fn, L"WinLuach Events", opts, sf, m_pParentWnd);
             prev.DoModal();
         }
 
@@ -3549,7 +3551,7 @@ void CSimplePageSetupDlg::OnPreview()
 {
     ReadControls();
     bool sf = (!m_chkFooter.GetSafeHwnd() || m_chkFooter.GetCheck() == BST_CHECKED);
-    CSimplePreviewDlg prev(m_render, m_docName.c_str(), !m_opts.landscape, sf, nullptr);
+    CSimplePreviewDlg prev(m_render, m_docName.c_str(), m_opts, sf, nullptr);
     prev.DoModal();
 }
 
@@ -3581,9 +3583,9 @@ END_MESSAGE_MAP()
 
 CSimplePreviewDlg::CSimplePreviewDlg(
     PageRenderFn render,
-    const wchar_t* docName, bool portrait, bool showFooter, CWnd* pParent)
+    const wchar_t* docName, const SimplePageOpts& opts, bool showFooter, CWnd* pParent)
     : CDialog(), m_render(std::move(render)), m_docName(docName),
-      m_portrait(portrait), m_showFooter(showFooter)
+      m_pageOpts(opts), m_showFooter(showFooter)
 {
     m_pParentWnd = pParent;
 }
@@ -3631,7 +3633,7 @@ void CSimplePreviewDlg::OnPaint()
     dc.FillSolidRect(previewRc, RGB(100, 100, 100));
 
     // Compute page rectangle (preserve aspect ratio)
-    float aspect = m_portrait ? (11.0f / 8.5f) : (8.5f / 11.0f);
+    float aspect = !m_pageOpts.landscape ? (11.0f / 8.5f) : (8.5f / 11.0f);
     int avW = previewRc.Width()  - 20;
     int avH = previewRc.Height() - 20;
     int pageW, pageH;
@@ -3649,9 +3651,11 @@ void CSimplePreviewDlg::OnPaint()
     dc.FillSolidRect(rcPage, RGB(255, 255, 255));
 
     // Render content with proportional margin
-    int marg = max(6, pageW / 25);
+    float pixelsPerInch = pageW / (m_pageOpts.landscape ? 11.f : 8.5f);
     CRect rcContent = rcPage;
-    rcContent.DeflateRect(marg, marg);
+    rcContent.DeflateRect(int(m_pageOpts.mLeft * pixelsPerInch), int(m_pageOpts.mTop * pixelsPerInch),
+        int(m_pageOpts.mRight * pixelsPerInch), int(m_pageOpts.mBot * pixelsPerInch));
+    if (rcContent.IsRectEmpty()) rcContent = rcPage;
     m_render(&dc, rcContent, m_showFooter);
 
     // Button strip background
@@ -3663,9 +3667,7 @@ BOOL CSimplePreviewDlg::OnEraseBkgnd(CDC*) { return TRUE; }
 
 void CSimplePreviewDlg::OnPrint()
 {
-    SimplePageOpts opts;
-    opts.landscape = !m_portrait;
-    SimplePrint(m_docName.c_str(), opts, m_render, m_showFooter);
+    SimplePrint(m_docName.c_str(), m_pageOpts, m_render, m_showFooter);
 }
 
 void CSimplePreviewDlg::OnSize(UINT nType, int cx, int cy)
@@ -3866,7 +3868,7 @@ BOOL CCalPrintDlg::OnInitDialog()
     m_chkRtl.SetCheck(m_opts.rtlPrint ? BST_CHECKED : BST_UNCHECKED);
     y += 24;
 
-    m_chkTwoColumns.Create(L"Use 2 columns for multi-month prints",
+    m_chkTwoColumns.Create(L"Print two months per page",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         CRect(20, y, W - 10, y + 18), this, IDC_PD_CHK_2COL);
     m_chkTwoColumns.SetFont(pF);

@@ -325,7 +325,7 @@ class CSimplePreviewDlg : public CDialog
 public:
     // render receives (DC, pageRect, showFooter)
     CSimplePreviewDlg(PageRenderFn render,
-                      const wchar_t* docName, bool portrait,
+                      const wchar_t* docName, const SimplePageOpts& opts,
                       bool showFooter = true, CWnd* pParent = nullptr);
     virtual INT_PTR DoModal() override;
 
@@ -341,7 +341,7 @@ protected:
 private:
     PageRenderFn m_render;
     std::wstring m_docName;
-    bool         m_portrait;
+    SimplePageOpts m_pageOpts;
     bool         m_showFooter;
     CButton      m_btnPrint, m_btnClose;
     enum { IDC_SP_PRINT = 230 };
