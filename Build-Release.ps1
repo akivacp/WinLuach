@@ -79,7 +79,9 @@ $version = "$major.$minor.$build"
 $tag     = "v$version"
 $dateMatch = Select-String '#define WINLUACH_BUILD_DATE_TEXT\s+L"([^"]+)"' $versionHeader
 $buildDate = if ($dateMatch) { $dateMatch.Matches[0].Groups[1].Value } else { "unknown" }
-$releaseNotes = "Release $version`nBuilt $buildDate"
+$changelogPath = Join-Path $PSScriptRoot 'CHANGELOG.md'
+. (Join-Path $PSScriptRoot 'ReleaseNotes.ps1')
+$releaseNotes = Get-WinLuachReleaseNotes $changelogPath $version $buildDate
 Write-Host "Version: $tag (built $buildDate)" -ForegroundColor Cyan
 
 # --- Stop if this version is somehow already released ---
@@ -103,6 +105,9 @@ if (-not $Publish) {
 } else {
 
     # --- 8. Commit and push any pending source changes ---
+    if (-not (Test-Path -LiteralPath $exeOut -PathType Leaf)) { throw "Release executable missing: $exeOut" }
+    git add -- CHANGELOG.md AGENTS.md ReleaseNotes.ps1
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stage release documentation.' }
     $pendingChanges = git status --porcelain --untracked-files=no
     if ($LASTEXITCODE -ne 0) { Write-Error "git status failed." }
     if ($pendingChanges) {
@@ -156,7 +161,7 @@ if (-not $Publish) {
     # --- 11. Create the GitHub release (gh CLI if installed, otherwise the browser) ---
     if (Get-Command gh -ErrorAction SilentlyContinue) {
         Write-Host "Creating GitHub release $tag and uploading WinLuach.exe ..." -ForegroundColor Yellow
-        gh release create $tag $exeOut `
+        gh release create $tag $exeOut $changelogPath `
             --title "WinLuach $version" `
             --notes $releaseNotes
 
@@ -170,7 +175,7 @@ if (-not $Publish) {
                  "&body=" + [uri]::EscapeDataString($releaseNotes)
         $newReleaseUrl = "https://github.com/akivacp/WinLuach/releases/new?$query"
         Write-Host "Code and tag pushed. gh CLI not found, so finish the release in the browser:" -ForegroundColor Yellow
-        Write-Host "  1. Drag WinLuach.exe (selected in the Explorer window) onto the page"
+        Write-Host "  1. Upload WinLuach.exe and $changelogPath to the page"
         Write-Host "  2. Click 'Publish release'"
         Write-Host "  $newReleaseUrl"
         Start-Process $newReleaseUrl

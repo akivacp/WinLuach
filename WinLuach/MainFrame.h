@@ -152,6 +152,7 @@ public:
 
     // Creates the window — called from WinLuachApp::InitInstance
     BOOL Create();
+    void RestoreRestartWindows(int state);
 
     // Runs the full update flow: fetch GitHub release, compare versions,
     // offer download, and auto-replace + restart if the user accepts.

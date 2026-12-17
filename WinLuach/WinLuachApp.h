@@ -37,7 +37,7 @@ public:
 
     HANDLE m_singleInstanceMutex = nullptr;
     bool m_saveOnExit = false;
-    bool StartRestartHelper(const std::wstring& executable);
+    bool StartRestartHelper(const std::wstring& executable, int windowState = -1);
     bool InstallPortableCopy(CWnd* owner);
 
     DECLARE_MESSAGE_MAP()

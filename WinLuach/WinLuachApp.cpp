@@ -70,14 +70,15 @@ static bool CreateInstallShortcut(const std::wstring& executable)
     return SUCCEEDED(result);
 }
 
-bool CWinLuachApp::StartRestartHelper(const std::wstring& executable)
+bool CWinLuachApp::StartRestartHelper(const std::wstring& executable, int windowState)
 {
     // The inherited handle remains valid even if this process exits immediately.
     HANDLE parent = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(),
         &parent, SYNCHRONIZE, TRUE, 0)) return false;
-    bool started = LaunchProgram(executable, L"--restart-wait " +
-        std::to_wstring(reinterpret_cast<UINT_PTR>(parent)), true);
+    std::wstring args = L"--restart-wait " + std::to_wstring(reinterpret_cast<UINT_PTR>(parent));
+    if (windowState >= 0) args += L" " + std::to_wstring(windowState);
+    bool started = LaunchProgram(executable, args, true);
     CloseHandle(parent);
     return started;
 }
@@ -244,23 +245,29 @@ BOOL CWinLuachApp::InitInstance()
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argv && argc == 3 && wcscmp(argv[1], L"--restart-wait") == 0)
+    if (argv && (argc == 3 || argc == 4) && wcscmp(argv[1], L"--restart-wait") == 0)
     {
         HANDLE parent = reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(wcstoull(argv[2], nullptr, 10)));
+        std::wstring restore = argc == 4 ? L"--restore-windows " + std::to_wstring(_wtoi(argv[3])) : L"";
         LocalFree(argv);
         if (parent)
         {
             DWORD result = WaitForSingleObject(parent, INFINITE);
             CloseHandle(parent);
-            if (result == WAIT_OBJECT_0) LaunchProgram(GetWinLuachExecutablePath(), L"");
+            if (result == WAIT_OBJECT_0) LaunchProgram(GetWinLuachExecutablePath(), restore);
         }
         return FALSE;
     }
     bool requestPortable = false;
+    int restoreWindows = -1;
     if (argv)
     {
         for (int i = 1; i < argc; ++i)
+        {
             if (wcscmp(argv[i], L"--portable") == 0) requestPortable = true;
+            else if (wcscmp(argv[i], L"--restore-windows") == 0 && i + 1 < argc)
+                restoreWindows = _wtoi(argv[++i]);
+        }
         LocalFree(argv);
     }
     std::wstring marker = ExecutableDirectory() + L"WinLuach.portable";
@@ -323,7 +330,11 @@ BOOL CWinLuachApp::InitInstance()
 
     // Minimized startup works independently of tray settings. OnSize routes
     // minimization to the tray only when that behavior is configured.
-    if (action == 3)
+    if (restoreWindows >= 0 && (restoreWindows & 8))
+        pFrame->ShowWindow(SW_HIDE);
+    else if (restoreWindows >= 0 && (restoreWindows & 16))
+        pFrame->ShowWindow(SW_SHOWMINIMIZED);
+    else if (action == 3)
         pFrame->ShowWindow(SW_HIDE);
     else if (m_settings.minimizeOnStartup && action != 2)
         pFrame->ShowWindow(SW_SHOWMINNOACTIVE);
@@ -339,7 +350,9 @@ BOOL CWinLuachApp::InitInstance()
         pFrame->SendMessageW(WM_WINLUACH_COMMAND, action, 0);
 
     // Open the countdown clock automatically when configured.
-    if (action == 0 && m_settings.countdownOpenOnStartup)
+    if (restoreWindows >= 0)
+        pFrame->RestoreRestartWindows(restoreWindows);
+    else if (action == 0 && m_settings.countdownOpenOnStartup)
         pFrame->SendMessageW(WM_COMMAND, ID_VIEW_COUNTDOWN, 0);
 
     return TRUE;

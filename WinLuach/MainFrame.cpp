@@ -1201,6 +1201,13 @@ public:
         if (m_options && ::IsWindow(m_options->GetSafeHwnd())) m_options->DestroyWindow();
     }
 
+    bool HasOpenOptions() const
+    {
+        return m_options && ::IsWindow(m_options->GetSafeHwnd());
+    }
+
+    void RestoreOptions() { OnClockOptions(); }
+
     BOOL CreateClock()
     {
         LPCTSTR cls = AfxRegisterWndClass(CS_HREDRAW | CS_VREDRAW,
@@ -6809,12 +6816,32 @@ BOOL CMainFrame::OnMouseWheel(UINT nFlags, short zDelta, CPoint pt)
 
 void CMainFrame::OnFileRestart()
 {
-    if (!theApp.StartRestartHelper(GetWinLuachExecutablePath()))
+    int state = 0;
+    if (m_pOptionsDlg && ::IsWindow(m_pOptionsDlg->GetSafeHwnd())) state |= 1;
+    if (m_pCountdownClock && ::IsWindow(m_pCountdownClock->GetSafeHwnd()))
+    {
+        state |= 2;
+        if (m_pCountdownClock->HasOpenOptions()) state |= 4;
+    }
+    if (!IsWindowVisible()) state |= 8;
+    else if (IsIconic()) state |= 16;
+    if (!theApp.StartRestartHelper(GetWinLuachExecutablePath(), state))
     {
         MessageBox(L"Could not start the restart process.", L"WinLuach", MB_ICONERROR);
         return;
     }
     OnTrayExit();
+}
+
+void CMainFrame::RestoreRestartWindows(int state)
+{
+    if (state & 8) HideToTray();
+    if (state & 2)
+    {
+        OnViewCountdownClock();
+        if ((state & 4) && m_pCountdownClock) m_pCountdownClock->RestoreOptions();
+    }
+    if (state & 1) OnOptionsPrefs();
 }
 
 // Master backup: settings, personal events and custom locations in one file.
