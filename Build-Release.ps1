@@ -32,8 +32,10 @@ if (-not (Test-Path $vswhere)) {
     Write-Error "vswhere.exe not found. Is Visual Studio installed?"
 }
 
-$msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild `
-    -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+$msbuild = & $vswhere -latest -products '*' `
+    -requires Microsoft.Component.MSBuild `
+    -find "MSBuild\**\Bin\MSBuild.exe" |
+    Select-Object -First 1
 
 if (-not $msbuild -or -not (Test-Path $msbuild)) {
     Write-Error "MSBuild.exe not found via vswhere."

@@ -36,6 +36,9 @@ public:
     AppSettings m_settings;
 
     HANDLE m_singleInstanceMutex = nullptr;
+    bool m_saveOnExit = false;
+    bool StartRestartHelper(const std::wstring& executable);
+    bool InstallPortableCopy(CWnd* owner);
 
     DECLARE_MESSAGE_MAP()
 };

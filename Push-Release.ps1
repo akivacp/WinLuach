@@ -28,10 +28,9 @@ Write-Host "Version: $tag (built $buildDate)" -ForegroundColor Cyan
 
 # --- 3. Find the existing release binary ---
 $exeOut = Join-Path $PSScriptRoot "x64\Release\WinLuach.exe"
+
 if (-not (Test-Path $exeOut)) {
-    Write-Warning "Release binary not found at: $exeOut"
-    Write-Host "The GitHub release will be created without an asset." -ForegroundColor Yellow
-    $exeOut = $null
+    Write-Error "Release binary not found. Run Build-Release.ps1 first."
 }
 
 # --- Stop if this version is already released (this script does not build) ---

@@ -1415,6 +1415,7 @@ BEGIN_MESSAGE_MAP(COptionsDlg, CDialog)
     ON_BN_CLICKED(IDC_OPT_APPLY,           &COptionsDlg::OnApply)
     ON_BN_CLICKED(IDC_OPT_DISABLE_AUTOUPDATE, &COptionsDlg::OnDisableAutoUpdate)
     ON_BN_CLICKED(IDC_OPT_CHECK_NOW,       &COptionsDlg::OnCheckNow)
+    ON_BN_CLICKED(IDC_OPT_INSTALL_PORTABLE, &COptionsDlg::OnInstallPortable)
     ON_BN_CLICKED(IDC_OPT_SHOW_BEHAB,     &COptionsDlg::OnShowBeHaBChanged) // v0.8.78
     ON_CONTROL_RANGE(BN_CLICKED, IDC_OPT_TRAY_TIP_ZMAN_FIRST, IDC_OPT_TRAY_TIP_ZMAN_FIRST + 30, OnTrayTipZmanClicked)
     ON_CONTROL_RANGE(BN_CLICKED, IDC_OPT_TRAY_TIP_CUSTOM_ZMAN_FIRST, IDC_OPT_TRAY_TIP_CUSTOM_ZMAN_FIRST + 6, OnTrayTipZmanClicked)
@@ -1883,6 +1884,12 @@ BOOL COptionsDlg::OnInitDialog()
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         CRect(28, y, 168, y + 28), &m_content, IDC_OPT_CHECK_NOW);
     track(m_pageGeneral, &m_btnCheckUpdatesNow);
+    if (IsWinLuachPortableMode())
+    {
+        m_btnInstallPortable.Create(L"Install WinLuach...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            CRect(182, y, 342, y + 28), &m_content, IDC_OPT_INSTALL_PORTABLE);
+        track(m_pageGeneral, &m_btnInstallPortable);
+    }
 
     y = 38;
     mkGroup(m_pageMonth, L"Calendar events & daily learning", 14, y, W - 28, 146); y += 20;
@@ -4510,6 +4517,15 @@ void COptionsDlg::OnCheckNow()
     CMainFrame* pFrame = dynamic_cast<CMainFrame*>(AfxGetMainWnd());
     if (pFrame)
         pFrame->CheckForUpdates();
+}
+
+void COptionsDlg::OnInstallPortable()
+{
+    if (!ApplyToParent()) return;
+    if (theApp.InstallPortableCopy(this))
+    {
+        if (CWnd* frame = AfxGetMainWnd()) frame->PostMessage(WM_COMMAND, ID_TRAY_EXIT);
+    }
 }
 
 void COptionsDlg::OnManageCals()

@@ -489,6 +489,10 @@ inline void CopyCountdownPreferences(AppSettings& target, const AppSettings& sou
 // Returns the directory for WinLuach user data:
 // OneDrive\Documents\WinLuach when available, otherwise Documents\WinLuach.
 std::wstring GetWinLuachDataDirectory();
+// Select portable storage before loading any settings.
+void SetWinLuachPortableMode(bool portable);
+bool IsWinLuachPortableMode();
+std::wstring GetWinLuachExecutablePath();
 
 // Returns a file path inside the WinLuach user data directory.
 std::wstring GetWinLuachDataFilePath(const wchar_t* fileName);

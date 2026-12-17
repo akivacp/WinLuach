@@ -67,3 +67,16 @@ Settings are stored as JSON in `%OneDrive%\Documents\WinLuach\`, making them roa
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
+# Restart and portable use
+
+Use **File > Restart Program** to close WinLuach and relaunch the executable currently running.
+
+For portable use, launch `WinLuach.exe --portable` from a writable folder. This creates
+`WinLuach.portable` beside the executable. Subsequent launches use that folder for
+`settings.json`, `events.json`, and `locations.json`. Remove the marker to return to
+the default Documents/WinLuach storage location.
+
+In portable mode, **Options > Preferences > General > Install WinLuach** copies the
+executable to `%LOCALAPPDATA%\Programs\WinLuach`, creates a Start menu shortcut,
+and restarts there. Existing default data files are retained, and missing files
+are copied from the portable folder. The portable files remain in place.

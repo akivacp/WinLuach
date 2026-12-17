@@ -179,6 +179,20 @@ static std::wstring GetDocumentsDirectory()
     return !oneDriveDocuments.empty() ? oneDriveDocuments : windowsDocuments;
 }
 
+static bool g_portableMode = false;
+
+std::wstring GetWinLuachExecutablePath()
+{
+    std::wstring path(32768, L'\0');
+    DWORD length = GetModuleFileNameW(nullptr, path.data(), (DWORD)path.size());
+    if (!length || length >= path.size()) return L"";
+    path.resize(length);
+    return path;
+}
+
+void SetWinLuachPortableMode(bool portable) { g_portableMode = portable; }
+bool IsWinLuachPortableMode() { return g_portableMode; }
+
 static std::wstring GetLegacyWinLuachAppDataDirectory(bool create)
 {
     wchar_t path[MAX_PATH] = {};
@@ -194,6 +208,12 @@ static std::wstring GetLegacyWinLuachAppDataDirectory(bool create)
 
 std::wstring GetWinLuachDataDirectory()
 {
+    if (g_portableMode)
+    {
+        std::wstring exe = GetWinLuachExecutablePath();
+        size_t slash = exe.find_last_of(L"\\/");
+        return slash == std::wstring::npos ? L"." : exe.substr(0, slash + 1);
+    }
     std::wstring docs = GetDocumentsDirectory();
     if (!docs.empty())
     {
@@ -228,7 +248,7 @@ static void MigrateLegacyDataFile(const wchar_t* fileName, const std::wstring& t
 std::wstring GetWinLuachDataFilePath(const wchar_t* fileName)
 {
     std::wstring path = AppendPath(GetWinLuachDataDirectory(), fileName);
-    MigrateLegacyDataFile(fileName, path);
+    if (!g_portableMode) MigrateLegacyDataFile(fileName, path);
     return path;
 }
 

@@ -130,6 +130,7 @@ struct CalendarEventLine
 #define ID_VIEW_PANE_MOLAD   1041
 #define ID_CAL_MANAGE_CALS  1042
 #define ID_FILE_VIEW_BACKUP 1043
+#define ID_FILE_RESTART     1045
 #define ID_CAL_PRINT_WEEK   1044
 #define IDC_MONTH_COMBO     2002
 #define IDC_YEAR_EDIT       2003
@@ -353,6 +354,7 @@ protected:
     afx_msg void OnCalPrint();
     afx_msg void OnCalPreview();
     afx_msg void OnFileBackup();
+    afx_msg void OnFileRestart();
     afx_msg void OnFileRestore();
     afx_msg void OnFileViewBackup();
     void ShowBackupContents(const std::wstring& path);

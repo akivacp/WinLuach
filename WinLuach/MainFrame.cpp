@@ -3687,6 +3687,7 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
     ON_MESSAGE(WM_WEBCAL_DONE,  &CMainFrame::OnWebCalDone)
     ON_WM_MOUSEWHEEL()
     ON_COMMAND(ID_FILE_BACKUP,      &CMainFrame::OnFileBackup)
+    ON_COMMAND(ID_FILE_RESTART,     &CMainFrame::OnFileRestart)
     ON_COMMAND(ID_FILE_RESTORE,     &CMainFrame::OnFileRestore)
     ON_COMMAND(ID_FILE_VIEW_BACKUP, &CMainFrame::OnFileViewBackup)
     ON_COMMAND(ID_VIEW_ZOOM_IN,     &CMainFrame::OnViewZoomIn)
@@ -3761,6 +3762,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpcs)
     fileMenu.AppendMenu(MF_SEPARATOR);
     fileMenu.AppendMenu(MF_STRING, ID_FILE_PIN_TASKBAR, L"Pin WinLuach to Taskbar");
     fileMenu.AppendMenu(MF_SEPARATOR);
+    fileMenu.AppendMenu(MF_STRING, ID_FILE_RESTART, L"Restart Program");
     fileMenu.AppendMenu(MF_STRING, ID_APP_EXIT,         L"E&xit");
     menu.AppendMenu(MF_POPUP, (UINT_PTR)fileMenu.Detach(), L"&File");
 
@@ -6803,6 +6805,16 @@ BOOL CMainFrame::OnMouseWheel(UINT nFlags, short zDelta, CPoint pt)
         return TRUE;
     }
     return CFrameWnd::OnMouseWheel(nFlags, zDelta, pt);
+}
+
+void CMainFrame::OnFileRestart()
+{
+    if (!theApp.StartRestartHelper(GetWinLuachExecutablePath()))
+    {
+        MessageBox(L"Could not start the restart process.", L"WinLuach", MB_ICONERROR);
+        return;
+    }
+    OnTrayExit();
 }
 
 // Master backup: settings, personal events and custom locations in one file.

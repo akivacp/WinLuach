@@ -128,6 +128,7 @@ protected:
     virtual BOOL OnCommand(WPARAM wParam, LPARAM lParam) override;
     afx_msg void OnDisableAutoUpdate();
     afx_msg void OnCheckNow();
+    afx_msg void OnInstallPortable();
     afx_msg void OnShowBeHaBChanged(); // v0.8.78 — enables/disables chatzos-on-BeHaB checkbox
     afx_msg void OnTrayTipZmanClicked(UINT nID); // v0.8.82 — enforces 5-zmanim max
 
@@ -285,6 +286,7 @@ private:
     CComboBox m_cmbUpdateFrequency;
     CButton m_chkCheckOnLaunch;
     CButton m_btnCheckUpdatesNow;
+    CButton m_btnInstallPortable;
 
     CButton m_btnOK;
     CButton m_btnCancel;

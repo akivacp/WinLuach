@@ -16,11 +16,132 @@
 #include <shobjidl.h>
 #include <propkey.h>
 #include <propvarutil.h>
+#include <ShlObj.h>
+#include <shellapi.h>
 #pragma comment(lib, "Ole32.lib")
 #pragma comment(lib, "Propsys.lib")
 
 // The one global application object
 CWinLuachApp theApp;
+
+static std::wstring ExecutableDirectory()
+{
+    std::wstring path = GetWinLuachExecutablePath();
+    size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"" : path.substr(0, slash + 1);
+}
+
+static bool IsRegularFile(const std::wstring& path)
+{
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static bool LaunchProgram(const std::wstring& exe, const std::wstring& arguments, bool inheritHandles = false)
+{
+    if (exe.empty()) return false;
+    std::wstring command = L"\"" + exe + L"\" " + arguments;
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION process = {};
+    BOOL ok = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, inheritHandles,
+        0, nullptr, nullptr, &startup, &process);
+    if (ok) { CloseHandle(process.hThread); CloseHandle(process.hProcess); }
+    return ok != FALSE;
+}
+
+static bool CreateInstallShortcut(const std::wstring& executable)
+{
+    wchar_t programs[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr, 0, programs))) return false;
+    std::wstring shortcut = std::wstring(programs) + L"\\WinLuach.lnk";
+    if (IsRegularFile(shortcut)) return true;
+    HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellLinkW* link = nullptr;
+    IPersistFile* file = nullptr;
+    HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+        IID_IShellLinkW, reinterpret_cast<void**>(&link));
+    if (SUCCEEDED(result)) result = link->SetPath(executable.c_str());
+    if (SUCCEEDED(result)) result = link->SetWorkingDirectory(executable.substr(0, executable.find_last_of(L"\\/")).c_str());
+    if (SUCCEEDED(result)) result = link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&file));
+    if (SUCCEEDED(result)) result = file->Save(shortcut.c_str(), TRUE);
+    if (file) file->Release();
+    if (link) link->Release();
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return SUCCEEDED(result);
+}
+
+bool CWinLuachApp::StartRestartHelper(const std::wstring& executable)
+{
+    // The inherited handle remains valid even if this process exits immediately.
+    HANDLE parent = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(),
+        &parent, SYNCHRONIZE, TRUE, 0)) return false;
+    bool started = LaunchProgram(executable, L"--restart-wait " +
+        std::to_wstring(reinterpret_cast<UINT_PTR>(parent)), true);
+    CloseHandle(parent);
+    return started;
+}
+
+bool CWinLuachApp::InstallPortableCopy(CWnd* owner)
+{
+    if (!IsWinLuachPortableMode()) return false;
+    wchar_t local[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local)))
+    {
+        owner->MessageBox(L"Could not locate the per-user installation folder.", L"WinLuach", MB_ICONERROR);
+        return false;
+    }
+    std::wstring directory = std::wstring(local) + L"\\Programs\\WinLuach";
+    std::wstring destination = directory + L"\\WinLuach.exe";
+    if (CompareStringOrdinal(destination.c_str(), -1, GetWinLuachExecutablePath().c_str(),
+        -1, TRUE) == CSTR_EQUAL || IsRegularFile(directory + L"\\WinLuach.portable"))
+    {
+        owner->MessageBox(L"Choose a separate non-portable installation folder.", L"WinLuach", MB_ICONERROR);
+        return false;
+    }
+    if (IsRegularFile(destination))
+    {
+        owner->MessageBox(L"An installation already exists in the per-user Programs folder. Use that installation or move it before installing this copy.", L"WinLuach", MB_ICONWARNING);
+        return false;
+    }
+    if (owner->MessageBox((L"Install WinLuach to " + destination +
+        L", add a Start menu shortcut, and restart there? Existing Documents/WinLuach data will be kept; missing data will be copied from this portable folder.").c_str(),
+        L"Install WinLuach", MB_YESNO | MB_ICONQUESTION) != IDYES) return false;
+    if (SHCreateDirectoryExW(nullptr, directory.c_str(), nullptr) != ERROR_SUCCESS &&
+        GetFileAttributesW(directory.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        owner->MessageBox(L"Could not create the installation folder.", L"WinLuach", MB_ICONERROR);
+        return false;
+    }
+    if (!SaveSettings(m_settings) || !CopyFileW(GetWinLuachExecutablePath().c_str(), destination.c_str(), TRUE))
+    {
+        owner->MessageBox(L"Could not save settings or copy the executable.", L"WinLuach", MB_ICONERROR);
+        return false;
+    }
+    // Resolve normal storage without migrating legacy files over portable data.
+    SetWinLuachPortableMode(false);
+    std::wstring normalDir = GetWinLuachDataDirectory();
+    SetWinLuachPortableMode(true);
+    for (const wchar_t* name : { L"settings.json", L"events.json", L"locations.json" })
+    {
+        std::wstring source = ExecutableDirectory() + name;
+        std::wstring target = normalDir + L"\\" + name;
+        if (IsRegularFile(source) && !IsRegularFile(target) && !CopyFileW(source.c_str(), target.c_str(), TRUE))
+        {
+            DeleteFileW(destination.c_str());
+            owner->MessageBox(L"Could not copy portable data. The portable files remain unchanged.", L"WinLuach", MB_ICONERROR);
+            return false;
+        }
+    }
+    if (!StartRestartHelper(destination))
+    {
+        owner->MessageBox(L"The installed copy could not be started. Open it from the per-user Programs folder.", L"WinLuach", MB_ICONERROR);
+        return false;
+    }
+    if (!CreateInstallShortcut(destination))
+        owner->MessageBox(L"WinLuach was installed, but the Start menu shortcut could not be created.", L"WinLuach", MB_ICONWARNING);
+    return true;
+}
 
 static void RegisterJumpList()
 {
@@ -121,6 +242,41 @@ BOOL CWinLuachApp::InitInstance()
     // Standard MFC initialisation
     CWinApp::InitInstance();
 
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc == 3 && wcscmp(argv[1], L"--restart-wait") == 0)
+    {
+        HANDLE parent = reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(wcstoull(argv[2], nullptr, 10)));
+        LocalFree(argv);
+        if (parent)
+        {
+            DWORD result = WaitForSingleObject(parent, INFINITE);
+            CloseHandle(parent);
+            if (result == WAIT_OBJECT_0) LaunchProgram(GetWinLuachExecutablePath(), L"");
+        }
+        return FALSE;
+    }
+    bool requestPortable = false;
+    if (argv)
+    {
+        for (int i = 1; i < argc; ++i)
+            if (wcscmp(argv[i], L"--portable") == 0) requestPortable = true;
+        LocalFree(argv);
+    }
+    std::wstring marker = ExecutableDirectory() + L"WinLuach.portable";
+    if (requestPortable)
+    {
+        HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            AfxMessageBox(L"Portable mode requires a writable program folder.", MB_ICONERROR);
+            return FALSE;
+        }
+        CloseHandle(file);
+    }
+    SetWinLuachPortableMode(requestPortable || IsRegularFile(marker));
+
     // Must be called before any window or Jump List registration.
     SetCurrentProcessExplicitAppUserModelID(L"WinLuach.WinLuach");
 
@@ -152,6 +308,7 @@ BOOL CWinLuachApp::InitInstance()
 
     // Load saved settings (fills with defaults on first run)
     LoadSettings(m_settings);
+    m_saveOnExit = true;
     if (action == 3 && !m_settings.scheduledLaunchWhenClosed) return FALSE;
 
     // Create and show the main frame
@@ -192,7 +349,7 @@ BOOL CWinLuachApp::InitInstance()
 // Saves settings before the app closes.
 int CWinLuachApp::ExitInstance()
 {
-    SaveSettings(m_settings);
+    if (m_saveOnExit) SaveSettings(m_settings);
     if (m_singleInstanceMutex)
     {
         ReleaseMutex(m_singleInstanceMutex);

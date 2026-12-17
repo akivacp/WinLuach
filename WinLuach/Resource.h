@@ -34,6 +34,7 @@
 #define IDC_OPT_CHECK_LAUNCH       4603
 #define IDC_OPT_CHECK_NOW          4604
 #define ID_HELP_CHECK_UPDATES      4605
+#define IDC_OPT_INSTALL_PORTABLE   4610
 // v0.8.82 — custom degrees checkbox/value + minutes mode per zman;
 //           end-of-fast minute mode dropdown; tray tooltip 5-limit message
 #define IDC_OPT_ALOT_DEG_CHK        4700
